@@ -1,0 +1,49 @@
+# XcodeGen spec. Run `make project` to regenerate Nova.xcodeproj (not committed).
+name: Nova
+options:
+  bundleIdPrefix: dev.nova
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  NovaKit:
+    path: Packages/NovaKit
+  ArgmaxOSS: # WhisperKit (MIT): on-device Whisper for Hinglish transcription
+    url: https://github.com/argmaxinc/argmax-oss-swift
+    exactVersion: 1.1.1
+
+targets:
+  Nova:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - package: NovaKit
+      - package: ArgmaxOSS
+        product: WhisperKit
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Nova
+        LSUIElement: true # menu-bar/notch app: no Dock icon
+        NSMicrophoneUsageDescription: "Nova listens on this Mac for \"Hey Nova\" and for your command. Audio never leaves your device."
+        NSSpeechRecognitionUsageDescription: "Nova turns your speech into text on this Mac. Audio never leaves your device."
+        NSAppleEventsUsageDescription: "Nova controls Music, Zen and VS Code when you ask it to."
+    entitlements:
+      path: App/Nova.entitlements
+      properties:
+        com.apple.security.device.audio-input: true
+        com.apple.security.automation.apple-events: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nova.Nova
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-" # ad-hoc for now; switch to your free Personal Team in phase 2
