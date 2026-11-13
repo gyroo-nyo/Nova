@@ -9,7 +9,6 @@ A free, on-device macOS voice assistant that lives in the notch. It's a personal
 - `App/`: the SwiftUI/AppKit app target (UI only, kept thin)
 - `Packages/NovaKit/`: all logic (face state, routing, tools, model backends), with unit tests
 - `project.yml`: XcodeGen spec. Never hand-edit `Nova.xcodeproj`; it is generated and gitignored.
-- `Portfolio/`: the showcase site (phase 7)
 
 ## Commands
 - `make test`: run NovaKit tests (fast; run after every logic change)
