@@ -120,7 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var lastHolds: [Leisure.Hold] = []
             for tick in 0... {
                 if tick % 300 == 0 { // the installed list, every 5 minutes
-                    macGames = await Task.detached { Games.installed().filter { $0.isGame && $0.source != "crossover" }.map(\.url.path) }.value
+                    // CrossOver games count too: newer CrossOver runs the game as <Game>.app/Contents/MacOS/Menu Helper, with no C:\…\.exe line.
+                    macGames = await Task.detached { Games.installed().filter(\.isGame).map(\.url.path) }.value
                 }
                 let ps = (try? await Shell.run("/bin/ps", ["-axo", "comm="])) ?? nil
                 let holds = Leisure.currentHolds()

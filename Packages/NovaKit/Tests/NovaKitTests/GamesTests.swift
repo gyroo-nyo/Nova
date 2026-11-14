@@ -31,6 +31,9 @@ struct GamesTests {
         #expect(!Games.playing(idle, macGames: ["/Applications/Chess.app"]))
         #expect(Games.playing(idle + "\n" + #"C:\users\Public\game\P3R\P3R\Binaries\Win64\P3R.exe"#, macGames: []))
         #expect(Games.playing(idle + "\n/Applications/Chess.app/Contents/MacOS/Chess", macGames: ["/Applications/Chess.app"]))
+        // Newer CrossOver: the game runs inside its launcher bundle, with no .exe line.
+        let p3r = "/Users/me/Applications/CrossOver/P3R.app"
+        #expect(Games.playing(idle + "\n" + p3r + "/Contents/MacOS/Menu Helper", macGames: [p3r]))
         #expect(Shell.isAllowed("/bin/ps", ["-axo", "comm="]) && !Shell.isAllowed("/bin/ps", ["aux"]))
         // Room for his TV and sofa only while he's idle; calling him shrinks it back as usual.
         let notch = NotchGeometry(width: 200, height: 32)
