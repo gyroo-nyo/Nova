@@ -2,7 +2,7 @@
 
 **A voice assistant that lives in your MacBook's notch.** A lil robot sits on the edge of the notch with his headphones on. Say "Hey Nova", in English or Hinglish, and he pulls them off, listens, does the job and reports back in a line or two. Everything runs on your Mac: no API keys, no cloud, $0 to run.
 
-<p align="center"><img src="docs/nova.gif" width="640" alt="Nova in the notch: chatting, playing music, fixing code, gaming and watching a movie"></p>
+<p align="center"><img src="docs/ident-v2/nova-moods.gif" width="640" alt="Nova's moods: grooving, listening, thinking, panicking on his laptop, thumbs up, oops, a wink, gaming, a movie night and asleep"></p>
 
 [![CI](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml/badge.svg)](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black) ![On-device](https://img.shields.io/badge/runs-on--device-green)
@@ -26,7 +26,8 @@
 
 Say **"What can you do?"** for the full list.
 
-The robot is the whole interface. He bobs to a beat while idle, turns his eyes amber only while the mic is open, works on a little laptop during slow jobs, lies on his sofa playing a game on a tiny TV while you're gaming (or sits side-on eating popcorn in front of it while you watch a movie or series), walks along under the notch pointing at the important words while he answers, and gives a green thumbs up when a job is done. He has no voice and hardly any sounds: four tiny sounds (done, oops, "sure?", and a soft "on-it, on-it"), synthesized in code from one little motif, with a menu toggle to mute them. While he types on his laptop he panics cutely: "on it, on it!" in text and chirps, trembling, eyes darting.
+The robot is the whole interface. He bobs to a beat while idle, turns his eyes amber only while the mic is open, works on a little laptop during slow jobs, lies on his sofa playing a game on a tiny TV while you're gaming (or sits side-on eating popcorn in front of it while you watch a movie or series), walks along under the notch pointing at the important words while he answers, and gives a green thumbs up when a job is done. When you open your Mac from sleep he's caught napping, z's drifting off his head, then blinks awake with a hop. He has no voice and hardly any sounds: four tiny sounds (done, oops, "sure?", and a soft "on-it, on-it"), synthesized in code from one little motif, with a menu toggle to mute them. While he types on his laptop he panics cutely: "on it, on it!" in text and chirps, trembling, eyes darting.
+
 
 ## How it works
 
@@ -46,7 +47,7 @@ flowchart LR
     Chat --> HUD
 ```
 
-- **`Packages/NovaKit`**: all logic (speech decisions, routing, tools, the robot's poses and walk), with **158 unit tests** in Swift Testing.
+- **`Packages/NovaKit`**: all logic (speech decisions, routing, tools, the robot's poses and walk), with **159 unit tests** in Swift Testing.
 - **`App/`**: a thin SwiftUI/AppKit layer: the click-through notch panel, the robot and the mic.
 - **Swift 6 strict concurrency** throughout, and CI builds and tests every push.
 

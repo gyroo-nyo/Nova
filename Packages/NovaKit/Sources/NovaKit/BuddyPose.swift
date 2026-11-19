@@ -41,8 +41,10 @@ public struct BuddyPose: Equatable, Sendable {
         case talk
     }
 
-    /// DESIGN.md: hops are 6px at most, so he never leaves the notch.
-    public static let maxHop = 6.0
+    /// DESIGN.md: hops are 8px at most, so he stays around the notch.
+    public static let maxHop = 8.0
+    /// After the Mac wakes he's caught napping: asleep this long, then he wakes up.
+    public static let macWakeNap = 1.5
     /// Mic bob height at full level.
     public static let micBob = 3.0
     /// Tempo of the idle head-bob.
@@ -75,6 +77,11 @@ public struct BuddyPose: Equatable, Sendable {
         case .muted:
             BuddyPose(squash: 0.85, tilt: 0, opacity: 0.4, eyeSize: 2.5, gaze: 0, entrance: .none, loop: .none, headphones: .onHead)
         }
+    }
+
+    /// The motion played arriving in `new` from `old`. Waking up (muted → idle) is a hop.
+    public static func arrival(from old: FaceState, to new: FaceState) -> Entrance {
+        old == .muted && new == .idle ? .hop(height: maxHop, count: 1) : BuddyPose.for(new).entrance
     }
 
     /// Bob offset (points, upward) for a mic level 0...1.

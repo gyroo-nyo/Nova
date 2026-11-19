@@ -73,6 +73,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.placePanel() }
         }
+        // Lid opened / screen woke: he's caught napping, then wakes up with a hop.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.napThenWake() }
+        }
+    }
+
+    /// Only from idle: muted is already asleep, and any other state is busy with you.
+    private func napThenWake() {
+        guard model.state == .idle else { return }
+        model.show(.muted)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(BuddyPose.macWakeNap))
+            guard let self, model.state == .muted, voice.isWakeWordOn else { return }
+            model.show(.idle)
+        }
     }
 
     /// Wink: shows the question and waits for ⏎ (yes) or esc (no). Those two keys are only

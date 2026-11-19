@@ -41,6 +41,15 @@ struct BuddyPoseTests {
         #expect(pose.tilt < 0) // leans toward the waveform
     }
 
+    @Test("Waking up from sleep is a hop; other arrivals keep their own entrance")
+    func wakeUpHops() {
+        #expect(BuddyPose.arrival(from: .muted, to: .idle) == .hop(height: BuddyPose.maxHop, count: 1))
+        #expect(BuddyPose.arrival(from: .idle, to: .idle) == .none)
+        #expect(BuddyPose.arrival(from: .speaking, to: .idle) == .none)
+        #expect(BuddyPose.arrival(from: .muted, to: .listening) == BuddyPose.for(.listening).entrance)
+        #expect(BuddyPose.macWakeNap > 0)
+    }
+
     @Test("Success is the happy double-hop")
     func successDoubleHop() {
         // One hop, then straight into the thumbs up: no standing around before it.

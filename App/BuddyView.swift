@@ -94,6 +94,8 @@ struct BuddyView: View {
     // A music note floating off the headphones
     @State private var notePhase: CGFloat = 0
     @State private var noteVisible = false
+    /// The state he was last in, so waking up from sleep can be its own entrance.
+    @State private var lastState: FaceState = .idle
 
     static let headSize = CGSize(width: 20, height: 15)
     /// How far the cups slide down to sit around his neck, just under his head.
@@ -175,6 +177,7 @@ struct BuddyView: View {
         .overlay(alignment: .bottom) { headphones }
         .overlay(alignment: .bottomLeading) { musicNote }
         .overlay { puffText }
+        .overlay(alignment: .trailing) { zzz }
         .offset(y: headDip - 0.7 * breath)
         .rotationEffect(.degrees(tilt + vibeTilt), anchor: .bottom)
     }
@@ -259,6 +262,7 @@ struct BuddyView: View {
                     ZStack(alignment: .bottom) {
                         Circle().frame(width: 5, height: 5)
                         Capsule().frame(width: 2.2, height: 4.5).offset(y: 3.6) // past the fist: up, once the arm is raised
+                            .rotationEffect(.degrees(-30), anchor: UnitPoint(x: 0.5, y: 0.44)) // turned about the fist so it points straight up with the arm at -150°
                     }
                     .foregroundStyle(Theme.success)
                     .offset(y: 2)
@@ -398,7 +402,9 @@ struct BuddyView: View {
     }
 
     private var leg: some View {
-        Capsule().fill(Theme.onHud).frame(width: 2.5, height: 5)
+        Capsule().fill(Theme.onHud)
+            .overlay(Capsule().strokeBorder(Theme.hud, lineWidth: 0.4)) // so they read over a light wallpaper
+            .frame(width: 2.5, height: 5)
     }
 
     /// Band over the head and a cup on each side. Sliding down to his neck, the band squeezes
@@ -441,6 +447,28 @@ struct BuddyView: View {
             .allowsHitTesting(false)
     }
 
+    /// Asleep (muted): three little z's drift off beside his head, one after another. Reduce Motion: they hold still.
+    private var zzz: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: state != .muted || reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            ZStack(alignment: .bottomLeading) {
+                ForEach(0..<3, id: \.self) { k in
+                    let c = reduceMotion ? 0.5 : (t / 1.8 + Double(k) / 3).truncatingRemainder(dividingBy: 1)
+                    Text("z")
+                        .font(Recursive.font(size: 4 + 1.5 * CGFloat(k), weight: 700, casual: 1, mono: 0))
+                        .foregroundStyle(Theme.onHudMuted)
+                        // Sideways, away from the notch: above him is the screen's edge, so they never rise far.
+                        .offset(x: 4 * CGFloat(k) + 4 * c, y: -2 * CGFloat(k) - 3 * c)
+                        .opacity(sin(.pi * c))
+                }
+            }
+            .fixedSize()
+        }
+        .offset(x: 14, y: 0)
+        .opacity(state == .muted ? 1 : 0)
+        .allowsHitTesting(false)
+    }
+
     private var musicNote: some View {
         MusicNote()
             .fill(Theme.onHudMuted)
@@ -462,6 +490,8 @@ struct BuddyView: View {
     @MainActor
     private func animate() async {
         let pose = self.pose
+        let entrance = BuddyPose.arrival(from: lastState, to: state)
+        lastState = state
         var snap = Transaction()
         snap.disablesAnimations = true
         let wasOnCouch = couch
@@ -559,7 +589,7 @@ struct BuddyView: View {
             guard await pause(0.22) else { return }
         }
 
-        if case let .hop(height, count) = pose.entrance {
+        if case let .hop(height, count) = entrance {
             for _ in 0..<count {
                 guard await hopOnce(CGFloat(height), rest: pose.squash) else { return }
             }
@@ -906,11 +936,11 @@ struct BuddyView: View {
     @MainActor
     private func hopOnce(_ height: CGFloat, rest: Double) async -> Bool {
         let arms = (armL, armR)
-        withAnimation(.easeOut(duration: 0.08)) { squash = 0.85 }
+        withAnimation(.easeOut(duration: 0.08)) { squash = 0.8 }
         guard await pause(0.08) else { return false }
         withAnimation(.spring(response: 0.22, dampingFraction: 0.7)) {
             hop = height
-            squash = 1.1
+            squash = 1.15
             legSwing = 20
         }
         // The arms trail the body: they fling out a beat after takeoff, unevenly.
@@ -922,7 +952,7 @@ struct BuddyView: View {
             legSwing = 0
         }
         guard await pause(0.13) else { return false }
-        withAnimation(.easeOut(duration: 0.06)) { squash = 0.88 }
+        withAnimation(.easeOut(duration: 0.06)) { squash = 0.84 }
         // The antenna keeps going after he lands, then boings back.
         withAnimation(.spring(response: 0.12, dampingFraction: 0.9)) { antennaSway = 16 }
         guard await pause(0.06) else { return false }
