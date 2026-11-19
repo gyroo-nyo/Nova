@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/ident-v2/nova-moods.gif" width="640" alt="Nova's moods: grooving, listening, thinking, panicking on his laptop, thumbs up, oops, a wink, gaming, a movie night and asleep"></p>
 
-[![CI](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml/badge.svg)](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml)
+[![CI](https://github.com/gyroo-nyo/Nova/actions/workflows/ci.yml/badge.svg)](https://github.com/gyroo-nyo/Nova/actions/workflows/ci.yml)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black) ![On-device](https://img.shields.io/badge/runs-on--device-green)
 
 ## What you can say
@@ -69,7 +69,7 @@ The visual system (tokens, the robot's anatomy and every motion rule) is written
 You need an **Apple Silicon Mac on macOS 26+** with **Apple Intelligence turned on** (System Settings → Apple Intelligence & Siri), and **Xcode 26+** from the App Store.
 
 ```sh
-git clone https://github.com/gyroo-nyo/nova.git nova && cd nova
+git clone https://github.com/gyroo-nyo/Nova.git nova && cd nova
 brew install xcodegen
 sh scripts/make-signing-cert.sh   # once: a local signing cert, so macOS remembers Nova's permissions
 make install                      # builds Nova into ~/Applications and opens it
