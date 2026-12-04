@@ -237,7 +237,8 @@ final class SpeechEngine {
         guard let target = targetFormat, let continuation = input else { throw Failure.noInput }
         let node = audioEngine.inputNode
         Self.useMic(Self.preferredMicUID, on: node)
-        let source = node.outputFormat(forBus: 0)
+        // Hardware format: outputFormat stays stale after the mic switches rate (44.1k -> 48k) and installTap then throws.
+        let source = node.inputFormat(forBus: 0)
         guard source.channelCount > 0, source.sampleRate > 0,
               let converter = AVAudioConverter(from: source, to: target),
               let whisperFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRing.sampleRate, channels: 1, interleaved: false),
@@ -315,6 +316,7 @@ final class SpeechEngine {
     private func restartMicrophone() {
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
+        audioEngine.reset() // re-read the device format
         do {
             try startMicrophone()
         } catch {
