@@ -245,6 +245,9 @@ final class SpeechEngine {
               let whisperConverter = AVAudioConverter(from: source, to: whisperFormat)
         else { throw Failure.noInput }
 
+        // installTap throws an ObjC exception if the mic changed rate under us (AirPods connecting);
+        // catch it and let the watchdog retry instead of corrupting memory.
+        let tapError = NovaCatchException {
         node.installTap(onBus: 0, bufferSize: 4096, format: source, block: MicTap.make(
             converter: converter,
             target: target,
@@ -260,6 +263,11 @@ final class SpeechEngine {
                 }
             }
         ))
+        }
+        if let tapError {
+            novaLog.error("mic tap refused: \(tapError.reason ?? tapError.name.rawValue, privacy: .public)")
+            throw Failure.noInput
+        }
         audioEngine.prepare()
         try audioEngine.start()
         lastAudioAt = ProcessInfo.processInfo.systemUptime
