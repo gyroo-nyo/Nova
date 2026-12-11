@@ -12,6 +12,8 @@ final class SoundPlayer {
     private let node = AVAudioPlayerNode()
     private var buffers: [Cue: AVAudioPCMBuffer] = [:]
     private var last: FaceState?
+    /// Counts cues, so only the latest one's end stops the engine.
+    private var plays = 0
 
     private init() {
         let format = AVAudioFormat(standardFormatWithSampleRate: Sfx.sampleRate, channels: 1)!
@@ -40,7 +42,17 @@ final class SoundPlayer {
         }
         guard engine.isRunning else { return }
         novaLog.info("sound: \(String(describing: cue), privacy: .public)")
-        node.scheduleBuffer(buffer, at: nil, options: .interrupts)
+        plays += 1
+        let play = plays
+        // A running output engine keeps the audio hardware awake: stop it soon after the cue ends.
+        node.scheduleBuffer(buffer, at: nil, options: .interrupts, completionCallbackType: .dataPlayedBack) { _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard self.plays == play else { return }
+                self.node.stop()
+                self.engine.stop()
+            }
+        }
         node.play()
     }
 }

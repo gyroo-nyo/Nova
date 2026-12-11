@@ -101,15 +101,26 @@ public enum Games {
 
         // CrossOver: launchers in ~/Applications/CrossOver, named from each bottle's shortcuts.
         let shortcuts = crossOverShortcuts(home: home)
-        for url in bundles(in: home.appending(path: "Applications/CrossOver"), depth: 2) {
-            let file = url.deletingPathExtension().lastPathComponent
-            // The Steam clients themselves and helper/backup launchers aren't games.
-            if file.hasPrefix("Steam (") || file.hasPrefix("Steam Support") || file.hasSuffix(".original") { continue }
+        func addCrossOver(_ url: URL, file: String) {
             let bare = file.replacingOccurrences(of: #" \((Steam|Steam-\d+)\)$"#, with: "", options: .regularExpression)
             let names = shortcuts[file.lowercased()] ?? []
             // An install folder's name reads best ("Mad Max", not "AVA Main"); else the file name as is ("P3R").
             let title = names.dropFirst().first(where: readable) ?? names.first.flatMap { readable($0) ? $0 : nil } ?? bare
             add(url, title: title, names: names + [spoken(bare), bare], isGame: true, source: "crossover")
+        }
+        var launchers: Set<String> = []
+        for url in bundles(in: home.appending(path: "Applications/CrossOver"), depth: 2) {
+            let file = url.deletingPathExtension().lastPathComponent
+            guard !skipsCrossOver(file) else { continue }
+            launchers.insert(file.lowercased())
+            addCrossOver(url, file: file)
+        }
+        // CrossOver deletes its launchers whenever the bottles' drive drops out, and makes them again
+        // only when it runs. The bottle's own Start Menu shortcut stays, so it's the fallback.
+        for lnk in bottleShortcuts(home: home) {
+            let file = lnk.deletingPathExtension().lastPathComponent
+            guard !skipsCrossOver(file), !launchers.contains(file.lowercased()) else { continue }
+            addCrossOver(lnk, file: file)
         }
 
         // Mac Steam games: steamapps/common/<Game>/…/*.app, named by their folder.
@@ -136,14 +147,51 @@ public enum Games {
         return apps
     }
 
+    /// The Steam clients themselves and helper/backup launchers aren't games.
+    static func skipsCrossOver(_ file: String) -> Bool {
+        file.hasPrefix("Steam (") || file.hasPrefix("Steam Support") || file.hasSuffix(".original")
+            || file.hasPrefix("._") || file.lowercased().contains("steamloader")
+    }
+
+    static func bottles(home: URL) -> URL {
+        // Often a link to an external drive, and listing a link fails unless it's resolved.
+        home.appending(path: "Library/Application Support/CrossOver/Bottles").resolvingSymlinksInPath()
+    }
+
+    /// CrossOver keeps its bottles somewhere (often an external drive) that isn't there right now.
+    public static func bottlesMissing(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let link = home.appending(path: "Library/Application Support/CrossOver/Bottles")
+        let isLink = (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil
+        return isLink && !FileManager.default.fileExists(atPath: bottles(home: home).path)
+    }
+
+    static let startMenu = "drive_c/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu"
+
+    /// The game shortcuts at the top of every bottle's Start Menu (what CrossOver's launchers open).
+    static func bottleShortcuts(home: URL) -> [URL] {
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(at: bottles(home: home), includingPropertiesForKeys: nil)) ?? []).flatMap { bottle in
+            ((try? fm.contentsOfDirectory(at: bottle.appending(path: startMenu), includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension.lowercased() == "lnk" && !$0.lastPathComponent.hasPrefix("._") }
+        }
+    }
+
+    public static let wine = "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine"
+
+    /// Arguments for CrossOver's `wine` to start a bottle's Start Menu shortcut, the way its launcher would.
+    public static func wineStart(_ lnk: URL) -> [String]? {
+        let parts = lnk.pathComponents
+        guard let at = parts.lastIndex(of: "drive_c"), at > 0 else { return nil }
+        return ["--bottle", parts[at - 1], "--start", "C:/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/" + lnk.lastPathComponent]
+    }
+
     /// Shortcut names per launcher, from every bottle's Start Menu (lowercased file name → names).
     static func crossOverShortcuts(home: URL) -> [String: [String]] {
         let fm = FileManager.default
-        // Often a link to an external drive, and listing a link fails unless it's resolved.
-        let bottles = home.appending(path: "Library/Application Support/CrossOver/Bottles").resolvingSymlinksInPath()
+        let bottles = bottles(home: home)
         var names: [String: [String]] = [:]
         for bottle in (try? fm.contentsOfDirectory(at: bottles, includingPropertiesForKeys: nil)) ?? [] {
-            let menu = bottle.appending(path: "drive_c/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu")
+            let menu = bottle.appending(path: startMenu)
             guard let walker = fm.enumerator(at: menu, includingPropertiesForKeys: nil) else { continue }
             for case let file as URL in walker where file.pathExtension.lowercased() == "lnk" {
                 guard let data = try? Data(contentsOf: file) else { continue }

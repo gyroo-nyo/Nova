@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/ident-v2/nova-moods.gif" width="640" alt="Nova's moods: grooving, listening, thinking, panicking on his laptop, thumbs up, oops, a wink, gaming, a movie night and asleep"></p>
 
-[![CI](https://github.com/gyroo-nyo/Nova/actions/workflows/ci.yml/badge.svg)](https://github.com/gyroo-nyo/Nova/actions/workflows/ci.yml)
+[![CI](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml/badge.svg)](https://github.com/gyroo-nyo/nova/actions/workflows/ci.yml)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black) ![On-device](https://img.shields.io/badge/runs-on--device-green)
 
 ## What you can say
@@ -22,7 +22,10 @@
 | "What's on port 3000?" | Tells you which process is listening |
 | "I want to watch Severance" | Opens it in Stremio where you left off |
 | "Open Titanfall 2" / "launch P3R" / "Zen kholo" | Opens a game from CrossOver, Steam or your Mac (connected drives too), or any app |
-| Anything else | A short conversation with the on-device Apple model. It keeps listening for your reply, no wake word needed. |
+| "Proofread this" | Fixes the spelling and grammar of the selected text, in place |
+| Anything else | A short reply from the on-device Apple model |
+
+Hold **right ⌘** to talk instead of saying "Hey Nova": he listens until you let go. Turn on **Watch Claude Code** in Settings and he tells you when Claude Code is done or needs you.
 
 Say **"What can you do?"** for the full list.
 
@@ -40,7 +43,7 @@ flowchart LR
     Whisper --> Pick
     Pick --> Router["Router<br/>English + Hinglish phrases"]
     Router --> Tools["Tools: Music, search,<br/>ask an AI, port, Stremio, games"]
-    Router --> Code["Ollama qwen2.5-coder<br/>(explain, fix)"]
+    Router --> Code["Ollama qwen3:8b<br/>(explain, fix)"]
     Code --> HUD
     Router --> Chat["Apple Foundation Models<br/>(chat)"]
     Tools --> HUD["Notch HUD + robot<br/>SwiftUI / AppKit"]
@@ -56,10 +59,10 @@ flowchart LR
 - **Hinglish speech.** Apple's recognizer turned "kya dikkat hai" into "Yadikatesh". Nova uses Apple's live recognizer for the wake word and the words as you speak, then runs on-device **Whisper** (large-v3 turbo) with a romanized Hinglish prompt on the whole clip for the final text. If Whisper takes more than 8 seconds, Apple's text is used instead.
 - **A wake word for a made-up name.** Recognizers hear "Nova" as "Nurva", "nava" or "Oinava". The matcher accepts any word with the sound skeleton *n…v…vowel* (with up to 3 merged-in letters in front) and rejects "never", "novel" and "supernova". The rules came from real misrecognitions and are covered by tests.
 - **Knowing when you're done.** The mic level, not the recognizer, decides when you've stopped (about 0.8s of silence). Recognizer finals can arrive 7–11 seconds late.
-- **Follow-ups without loops.** After a reply Nova keeps listening, but background chatter once got 7 replies in 40 seconds. A follow-up now only counts when the whole-clip recognizer clearly heard words, and only a few in a row.
+- **Push-to-talk beats guessing.** Holding right ⌘ gives the exact clip, so nothing is cut off early and background chatter can't wake him; Whisper then transcribes that clip, in English mode too.
 - **Playing the right music.** "Play X" can mean a song or an artist. Nova checks the search results to decide: "blinding lights" plays The Weeknd's song, and "black pink" plays BLACKPINK even though someone has a song called "Black Pink". For artists it reads their Apple Music page for the best albums and starts the right track by selecting its row in Music through Accessibility.
 - **No API keys for AI.** "Ask Claude" drives your own Claude, ChatGPT or Gemini desktop app, signed in to your account, then reads the answer back.
-- **Code help that stays on your Mac.** "Kya dikkat hai" gathers context in order (your selection, then the file open in the front window via Accessibility, then the error read off the screen with Vision OCR) and asks a local qwen2.5-coder through Ollama. "Fix this" asks for small SEARCH/REPLACE edits rather than a whole file (a 7B model rewrites files badly), applies them even when the model gets the indentation wrong, refuses to touch a file with unsaved changes, and keeps the old version.
+- **Code help that stays on your Mac.** "Kya dikkat hai" gathers context in order (your selection, then the file open in the front window via Accessibility, then the error read off the screen with Vision OCR) and asks a local qwen3 through Ollama. "Fix this" asks for small SEARCH/REPLACE edits rather than a whole file (a 7B model rewrites files badly), applies them even when the model gets the indentation wrong, refuses to touch a file with unsaved changes, and keeps the old version.
 - **Safe by default.** Anything that sends a screenshot off your Mac, writes, edits code or pushes needs your confirmation first: the robot winks and waits for ⏎. Shell commands come only from an allowlist.
 
 The visual system (tokens, the robot's anatomy and every motion rule) is written down in [DESIGN.md](DESIGN.md).
@@ -69,7 +72,7 @@ The visual system (tokens, the robot's anatomy and every motion rule) is written
 You need an **Apple Silicon Mac on macOS 26+** with **Apple Intelligence turned on** (System Settings → Apple Intelligence & Siri), and **Xcode 26+** from the App Store.
 
 ```sh
-git clone https://github.com/gyroo-nyo/Nova.git nova && cd nova
+git clone https://github.com/gyroo-nyo/nova.git nova && cd nova
 brew install xcodegen
 sh scripts/make-signing-cert.sh   # once: a local signing cert, so macOS remembers Nova's permissions
 make install                      # builds Nova into ~/Applications and opens it
@@ -81,7 +84,7 @@ Then say **"Hey Nova"**, or press **⌥Space** to talk without the wake word. Up
 
 ```sh
 brew install ollama && brew services start ollama
-ollama pull qwen2.5-coder:7b
+ollama pull qwen3:8b
 ```
 
 Without it, "kya dikkat hai" asks your AI app instead. To use another model: `defaults write dev.nova.Nova ollamaModel <name>`.

@@ -10,10 +10,15 @@ public protocol ModelBackend: Sendable {
     func reply(to text: String, history: [String]) async throws -> String
     /// An Apple Music search ("Artist Title") for a song that fits the vibe at this moment.
     func songSearch(for vibe: String, at moment: String) async throws -> String
+    /// Text written to `instructions` (a proofread): no persona, no chat history.
+    func write(_ text: String, instructions: String) async throws -> String
 }
+
+public struct NoWriter: Error {}
 
 public extension ModelBackend {
     func songSearch(for vibe: String, at moment: String) async throws -> String { vibe }
+    func write(_ text: String, instructions: String) async throws -> String { throw NoWriter() }
 }
 
 /// Routes a command to its tool and returns what the notch should show.
@@ -68,12 +73,21 @@ public final class Assistant {
         case .gold: return await gold()
         case let .watch(title): return await watch(title)
         case let .launch(name): return await launch(name)
-        case let .askAI(app, question, screenshot): return await askAI(app, question: question, screenshot: screenshot)
+        // A screenshot send waits for the answer and brings it back to the notch.
+        case let .askAI(app, question, screenshot): return await askAI(app, question: question, screenshot: screenshot, answerHere: screenshot)
         case let .bringBack(code, replace): return await bringBack(code: code, replace: replace)
         case .explain: return await explain(text)
         case .fix: return await fix()
+        case .proofread: return await proofread()
         case .tests: return later("Running tests", phase: 7)
         case .commit: return later("Committing", phase: 7)
+        case let .quest(start):
+            let now = Questline.now()
+            if start, now?.quest != nil, let url = URL(string: "questline://start") {
+                _ = try? await Shell.run("/usr/bin/open", [url.absoluteString])
+                return (.success, HUDContent(reply: "Starting it: \(now?.quest ?? "")."))
+            }
+            return (.speaking, HUDContent(reply: Questline.reply(now)))
         case .help:
             showCommands()
             return (.speaking, HUDContent(reply: "Here's everything I can do."))
@@ -158,6 +172,11 @@ public final class Assistant {
             // "Play Gorillaz": one of their top songs, a different one each time.
             // …unless it's a song's exact name ("blinding lights" is also some band's name).
             let asSong = (try? await Music.find(name)) ?? []
+            // "Hola Amigo by Krishna": that artist's song, not whoever Apple ranks first.
+            // ("Stand By Me" is a song's whole name, so it isn't split.)
+            if !asSong.contains(where: { Music.isWholeName(name, of: $0.title) }),
+               let (title, by) = Music.titleAndArtist(name), let song = await Music.song(title, by: by),
+               let played = await play([song]) { return played }
             var artist: (id: Int, name: String)?
             if Music.namesArtist(text) {
                 artist = await Music.artist(named: name, loose: true)
@@ -302,6 +321,7 @@ public final class Assistant {
             return (.speaking, HUDContent(reply: "Copied for \(app.name). Paste it there.", meta: "needs Accessibility to paste", keys: [KeyHint("⌘V", "paste")]))
         }
         lastAI = (key, source, .now)
+        // The local model merges the answer only when you say "paste it", not on every answer.
         if answerHere, let answer = await desk.copyReply(from: app.bundleID, code: false) {
             // The Copy button already put the whole answer on the clipboard.
             let first = answer.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init) ?? answer
@@ -337,7 +357,7 @@ public final class Assistant {
     /// "Kya dikkat hai?": the local model reads what you're looking at and says what's wrong in a
     /// line; the whole answer goes to the clipboard. Without Ollama, your AI app answers instead.
     private func explain(_ text: String) async -> (FaceState, HUDContent) {
-        guard let coder, await coder.isReady() else {
+        guard let coder, await coder.ensureRunning() else {
             return await askAI(lastAI?.key ?? "chatgpt", question: text, screenshot: true, answerHere: true)
         }
         let context = await codeContext()
@@ -355,7 +375,7 @@ public final class Assistant {
     /// "Fix this": the local model fixes the selection or the open file. It always shows the
     /// change and waits for ⏎ (wink); it's typed into your editor, so ⌘Z undoes it.
     private func fix() async -> (FaceState, HUDContent) {
-        guard let coder, await coder.isReady() else {
+        guard let coder, await coder.ensureRunning() else {
             return (.speaking, HUDContent(reply: "Fixing code needs the local model.", output: ["brew install ollama", "ollama pull \(Ollama.defaultModel)"], meta: "then say fix this again"))
         }
         let front = desk.frontApp()
@@ -398,20 +418,73 @@ public final class Assistant {
         let apply = await confirm(HUDContent(reply: why.map { "Fix \(where_)? \($0)" } ?? "Apply this fix to \(where_)?", output: preview,
                                              meta: whole && context.file?.inEditor == false ? "saves the file" : "⌘Z undoes it", keys: [KeyHint("⏎", "apply"), KeyHint("esc", "cancel")]))
         guard apply else { return (.speaking, HUDContent(reply: "Okay, left it as it was.")) }
-        if whole, let file = context.file, !file.inEditor {
-            // Written to disk (your editor reloads it), so it lands in that file even with split panes.
-            // The old version is kept in case you want it back.
-            guard let backup = CodeHelp.backup(file), (try? fixed.write(toFile: file.path, atomically: true, encoding: .utf8)) != nil else {
-                copy(fixed)
-                return (.failure, HUDContent(reply: "Couldn't save \(where_). The fixed file is on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
-            }
-            return (.success, HUDContent(reply: "Fixed \(where_).", meta: "old version: \(backup)"))
-        }
+        if whole, let file = context.file { return await save(fixed, to: file, in: target) }
         guard await desk.pasteText(fixed, into: target.id, replaceAll: whole) else {
             copy(fixed)
             return (.failure, HUDContent(reply: "Couldn't type it into \(target.name). The fix is on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
         }
         return (.success, HUDContent(reply: "Fixed it in \(target.name).", meta: "⌘Z undoes it"))
+    }
+
+    // MARK: Writing (Apple's on-device model)
+
+    static let proofreadInstructions = """
+        Correct the spelling, grammar and punctuation of the user's text. Keep their words, tone, language (Hinglish stays \
+        Hinglish) and formatting: line breaks, lists, Markdown, code. Don't rephrase anything that is already correct. \
+        Return only the corrected text.
+        """
+
+    /// "Proofread this": the selection, corrected where it is. ⌘Z undoes it.
+    private func proofread() async -> (FaceState, HUDContent) {
+        guard let front = desk.frontApp(), let text = await desk.selectedText() else {
+            return (.speaking, HUDContent(reply: "Select the text first, then say proofread this."))
+        }
+        guard text.count <= 4000 else { return (.speaking, HUDContent(reply: "That's too long for me. Try a paragraph or two.")) }
+        let fixed: String
+        do {
+            fixed = try await backend.write(text, instructions: Self.proofreadInstructions) // Apple's model proofreads better than qwen3 (tested 2026-12-06)
+        } catch {
+            return Self.writerFailed(error)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fixed.isEmpty, fixed != trimmed else { return (.success, HUDContent(reply: "Looks clean already.")) }
+        // Keep the selection's own outer whitespace, so a selected line keeps its newline.
+        let lead = text.prefix { $0.isWhitespace }, tail = String(text.reversed().prefix { $0.isWhitespace }.reversed())
+        return await insert(lead + fixed + tail, in: front, over: text, done: "Proofread it.")
+    }
+
+    /// Pastes `text` in the app you were in, only if you're still there and (for a selection) it hasn't changed.
+    private func insert(_ text: String, in app: (id: String, name: String), over selection: String?, done: String) async -> (FaceState, HUDContent) {
+        let moved = desk.frontApp()?.id != app.id
+        let changed = selection != nil && !moved ? await desk.selectedText() != selection : false
+        guard !moved, !changed, await desk.insert(text) else {
+            copy(text)
+            return (.speaking, HUDContent(reply: "You moved on, so it's on your clipboard instead.", keys: [KeyHint("⌘V", "paste")]))
+        }
+        return (.success, HUDContent(reply: done, meta: "⌘Z undoes it"))
+    }
+
+    /// Replies: the local Ollama model when it's running (it's far better at chat and Hinglish); Apple's model otherwise.
+    private func write(_ text: String, instructions: String) async throws -> String {
+        if let coder, await coder.isReady(), let out = try? await coder.complete(text, system: instructions) {
+            let clean = Self.cleanWritten(out)
+            if !clean.isEmpty { return clean }
+        }
+        return try await backend.write(text, instructions: instructions)
+    }
+
+    /// A chat model's answer as text to insert: no leftover <think> block, no wrapping quotes.
+    nonisolated static func cleanWritten(_ text: String) -> String {
+        var t = text
+        if let end = t.range(of: "</think>") { t = String(t[end.upperBound...]) }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("Reply:") { t = t.dropFirst(6).trimmingCharacters(in: .whitespaces) }
+        if t.count > 1, let f = t.first, let l = t.last, (f == "\"" && l == "\"") || (f == "“" && l == "”") { t = String(t.dropFirst().dropLast()) }
+        return t
+    }
+
+    private static func writerFailed(_ error: Error) -> (FaceState, HUDContent) {
+        (.failure, HUDContent(reply: "My writing brain isn't available.", output: [error.localizedDescription], meta: "needs Apple Intelligence on"))
     }
 
     /// Copies the AI's latest answer and, after a wink with a preview, pastes it where you were.
@@ -422,6 +495,7 @@ public final class Assistant {
         // Where you are now (before Nova switches to the AI app to copy), else where you asked from.
         let aiApps = Set(AskAI.apps.values.map(\.bundleID))
         let target = desk.frontApp().flatMap { aiApps.contains($0.id) ? nil : $0 } ?? last.source
+        let doc = target.flatMap { desk.document(in: $0.id) } // the editor's file even when the AI app is in front
         guard let answer = await desk.copyReply(from: app.bundleID, code: code)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !answer.isEmpty else {
             return (.failure, HUDContent(reply: "Couldn't copy \(app.name)'s answer.", meta: "no copy button found"))
@@ -432,9 +506,54 @@ public final class Assistant {
         guard !AskAI.terminals.contains(target.id) else {
             return (.speaking, HUDContent(reply: "That's a terminal, so I won't paste code there. It's on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
         }
-        let whole = replace || (code && AskAI.looksLikeWholeFile(answer))
+        // A function or a line out of your file: swapped in for the old one, not dropped at the cursor.
+        if code, !replace, !AskAI.looksLikeWholeFile(answer), Self.editors.contains(target.id) || doc != nil,
+           let file = await editorFile(doc, in: target.id) {
+            // The local model reads the whole answer: which blocks are the fix, which are the old code
+            // or an optional rewrite (2026-12-05: Claude's longest block was the optional one).
+            if let coder, await coder.ensureRunning(), let full = await desk.copyReply(from: app.bundleID, code: false),
+               let reply = try? await coder.complete(CodeHelp.mergePrompt(file: file, answer: full), system: CodeHelp.mergeSystem),
+               let result = await offerMerge(reply, file: file, from: app.name, into: target) {
+                return result
+            }
+            guard let merged = CodeHelp.replaceBlock(answer, in: file.text) else {
+                // It's in the file more than once (or Nova can't see where it ends): pasting would only add a copy.
+                guard !CodeHelp.isAlreadyIn(answer, file: file.text) else {
+                    return (.speaking, HUDContent(reply: "That code is in \(file.name) more than once, so I can't tell which to swap. It's on your clipboard.",
+                                                  keys: [KeyHint("⌘V", "paste")]))
+                }
+                return await pasteAtCursor(answer, from: app.name, into: target)
+            }
+            guard merged != file.text else { return (.speaking, HUDContent(reply: "\(file.name) already has that.")) }
+            let swap = await confirm(HUDContent(reply: "Swap \(app.name)'s fix into \(file.name)?", output: CodeHelp.diff(from: file.text, to: merged),
+                                                meta: file.inEditor ? "⌘Z undoes it" : "saves the file", keys: [KeyHint("⏎", "swap"), KeyHint("esc", "keep it copied")]))
+            guard swap else { return (.speaking, HUDContent(reply: "It's on your clipboard.", keys: [KeyHint("⌘V", "paste")])) }
+            return await save(merged, to: file, in: target)
+        }
+        return await pasteAtCursor(answer, from: app.name, into: target, whole: replace || (code && AskAI.looksLikeWholeFile(answer)))
+    }
+
+    /// The local model's edits applied to the file, shown, and saved after ⏎. Nil when they don't apply.
+    private func offerMerge(_ reply: String, file: CodeHelp.File, from name: String, into target: (id: String, name: String)) async -> (FaceState, HUDContent)? {
+        codeLog.notice("merge answer: \(reply, privacy: .public)")
+        let edits = CodeHelp.edits(in: reply)
+        let merged = (edits.isEmpty ? nil : CodeHelp.apply(edits, to: file.text))
+            ?? CodeHelp.wholeFile(in: reply, replacing: file.text) ?? CodeHelp.applyBlocks(reply, to: file.text)
+        if merged == nil, let fine = CodeHelp.nothingToFix(in: reply, changed: true) { // only its "No fix:" line, not edits that missed
+            return (.speaking, HUDContent(reply: "\(name)'s answer doesn't change \(file.name). \(fine)", keys: [KeyHint("⌘V", "paste")]))
+        }
+        guard let merged, merged != file.text else { return nil }
+        let why = CodeHelp.why(in: reply).map { " \($0)" } ?? ""
+        let swap = await confirm(HUDContent(reply: "Apply \(name)'s fix to \(file.name)?\(why)", output: CodeHelp.diff(from: file.text, to: merged),
+                                            meta: file.inEditor ? "⌘Z undoes it" : "saves the file", keys: [KeyHint("⏎", "apply"), KeyHint("esc", "keep it copied")]))
+        guard swap else { return (.speaking, HUDContent(reply: "It's on your clipboard.", keys: [KeyHint("⌘V", "paste")])) }
+        return await save(merged, to: file, in: target)
+    }
+
+    /// New code at the cursor, or over the whole file, after a wink with a preview.
+    private func pasteAtCursor(_ answer: String, from name: String, into target: (id: String, name: String), whole: Bool = false) async -> (FaceState, HUDContent) {
         let preview = answer.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let ask = whole ? "Replace the whole file in \(target.name) with \(app.name)'s code?" : "Paste \(app.name)'s answer into \(target.name)?"
+        let ask = whole ? "Replace the whole file in \(target.name) with \(name)'s code?" : "Paste \(name)'s answer into \(target.name)?"
         let paste = await confirm(HUDContent(reply: ask, output: preview, meta: whole ? "⌘Z undoes it" : nil,
                                              keys: [KeyHint("⏎", whole ? "replace" : "paste"), KeyHint("esc", "keep it copied")]))
         guard paste else { return (.speaking, HUDContent(reply: "It's on your clipboard.", keys: [KeyHint("⌘V", "paste")])) }
@@ -442,7 +561,33 @@ public final class Assistant {
             return (.failure, HUDContent(reply: "Couldn't paste into \(target.name). It's on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
         }
         return (.success, HUDContent(reply: whole ? "Replaced the file in \(target.name)." : "Pasted into \(target.name).",
-                                     meta: "\(preview.count) lines from \(app.name)" + (whole ? " · ⌘Z undoes it" : "")))
+                                     meta: "\(preview.count) lines from \(name)" + (whole ? " · ⌘Z undoes it" : "")))
+    }
+
+    /// The editor's open file: from disk when saved, else read out of the editor.
+    private func editorFile(_ doc: (url: URL, unsaved: Bool)?, in id: String) async -> CodeHelp.File? {
+        if let doc, !doc.unsaved, let text = try? String(contentsOf: doc.url, encoding: .utf8) { return CodeHelp.File(path: doc.url.path, text: text) }
+        guard Self.editors.contains(id), let text = await desk.editorText(in: id) else { return nil }
+        return CodeHelp.File(path: doc?.url.path ?? "", text: text, inEditor: true)
+    }
+
+    /// Puts a whole fixed file in place. Saved files are written to disk (your editor reloads it, so it
+    /// lands in that file even with split panes), the old version kept and VS Code showing the diff;
+    /// unsaved ones are typed over in the editor.
+    private func save(_ fixed: String, to file: CodeHelp.File, in target: (id: String, name: String)) async -> (FaceState, HUDContent) {
+        guard !file.inEditor else {
+            guard await desk.pasteText(fixed, into: target.id, replaceAll: true) else {
+                copy(fixed)
+                return (.failure, HUDContent(reply: "Couldn't type it into \(target.name). The fix is on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
+            }
+            return (.success, HUDContent(reply: "Fixed \(file.name).", meta: "⌘Z undoes it"))
+        }
+        guard let backup = CodeHelp.backup(file), (try? fixed.write(toFile: file.path, atomically: true, encoding: .utf8)) != nil else {
+            copy(fixed)
+            return (.failure, HUDContent(reply: "Couldn't save \(file.name). The fixed file is on your clipboard.", keys: [KeyHint("⌘V", "paste")]))
+        }
+        if target.id == "com.microsoft.VSCode" { await desk.showDiff(old: NSString(string: backup).expandingTildeInPath, new: file.path) }
+        return (.success, HUDContent(reply: "Fixed \(file.name).", meta: "old version: \(backup)"))
     }
 
     /// Opens the "What can I say?" window.
@@ -452,20 +597,27 @@ public final class Assistant {
     private let askSite: @MainActor () async -> String?
 
     private func watch(_ title: String) async -> (FaceState, HUDContent) {
-        guard Stremio.isInstalled else { return await watchOnSite(title) }
+        // A movie site you set wins over Stremio, unless you say "…on Stremio".
+        let onStremio = title.range(of: #"\s(on|in) stremio$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        guard Stremio.isInstalled, Watch.site == nil || onStremio else { return await watchOnSite(title) }
         do {
             guard let target = try await Stremio.target(for: title) else {
                 return (.failure, HUDContent(reply: "Couldn't find \(title) on Stremio."))
             }
             _ = try await Shell.run("/usr/bin/open", ["-b", Stremio.bundleID, target.link])
             return (.success, HUDContent(reply: target.say, meta: "stremio"))
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost].contains(error.code) {
+            return (.failure, HUDContent(reply: "No internet, so I can't look up \(title). Try again in a bit."))
         } catch {
-            return (.failure, HUDContent(reply: "Couldn't open Stremio.", output: ["\(error)"]))
+            return (.failure, HUDContent(reply: "Couldn't open Stremio.", output: [error.localizedDescription]))
         }
     }
 
     private func launch(_ name: String) async -> (FaceState, HUDContent) {
         guard let app = Games.match(name, in: Games.installed()) else {
+            if Games.bottlesMissing() {
+                return (.failure, HUDContent(reply: "I couldn't find \(name). Is your games drive plugged in?", meta: "CrossOver bottles are on it"))
+            }
             return (.failure, HUDContent(reply: "I couldn't find \(name) on this Mac.", meta: "games and apps"))
         }
         return await open(app)
@@ -473,7 +625,11 @@ public final class Assistant {
 
     private func open(_ app: Games.App) async -> (FaceState, HUDContent) {
         do {
-            _ = try await Shell.run("/usr/bin/open", ["-a", app.url.path])
+            if app.url.pathExtension.lowercased() == "lnk", let args = Games.wineStart(app.url) {
+                _ = try await Shell.run(Games.wine, args)
+            } else {
+                _ = try await Shell.run("/usr/bin/open", ["-a", app.url.path])
+            }
             return (.success, HUDContent(reply: "Opening \(app.title).", meta: app.source))
         } catch {
             return (.failure, HUDContent(reply: "Couldn't open \(app.title).", output: ["\(error)"]))

@@ -9,7 +9,16 @@ public enum Shell {
         "/usr/sbin/lsof": { $0.count == 4 && $0[0] == "-nP" && $0[1].wholeMatch(of: #/-iTCP:\d{1,5}/#) != nil && $0[2] == "-sTCP:LISTEN" && $0[3] == "-Fpc" },
         // Running programs' paths, to tell when you're playing a game (Games.playing).
         "/bin/ps": { $0 == ["-axo", "comm="] },
+        // Ollama, started for code help when it isn't running (Ollama.isReady); stopped when Nova quits.
+        "/opt/homebrew/bin/ollama": { $0 == ["serve"] },
+        "/usr/local/bin/ollama": { $0 == ["serve"] },
         "/bin/kill": { $0.count == 1 && $0[0].wholeMatch(of: /[1-9]\d*/) != nil },
+        // A game shortcut in a CrossOver bottle, when its launcher app is gone (Games.wineStart).
+        Games.wine: { $0.count == 4 && $0[0] == "--bottle" && $0[1].wholeMatch(of: /[\w .-]+/) != nil && $0[2] == "--start"
+            && $0[3].wholeMatch(of: #/C:/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/[^/\\]+\.lnk/#) != nil && !$0[3].contains("..") },
+        // VS Code's diff of a fix: a backup Nova kept in Caches/Nova/fixes against the file it wrote (Assistant.fix).
+        vscode: { $0.count == 4 && $0[0] == "--reuse-window" && $0[1] == "--diff" && $0[2].hasPrefix(fixes) && $0[3].hasPrefix("/")
+            && !$0[2...].contains { $0.contains("/../") } },
         "/usr/bin/open": { args in
             // An app or game bundle on this Mac or a connected drive (Games).
             if args.count == 2, args[0] == "-a" { return args[1].hasPrefix("/") && args[1].hasSuffix(".app") && !args[1].contains("/../") }
@@ -20,6 +29,10 @@ public enum Shell {
                 && args[2].wholeMatch(of: #/stremio:///detail/(movie|series)/tt\d+/tt\d+(:\d+:\d+)?/#) != nil
         },
     ]
+
+    /// VS Code's command line tool, inside the app.
+    public static let vscode = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    static let fixes = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Caches/Nova/fixes/"
 
     /// The only web pages Nova opens.
     static let webPages = ["https://www.google.com/search?q=", "https://github.com/search?q=",

@@ -22,8 +22,10 @@ struct LeisureTests {
         let zen = [hold("zen")]
         #expect(Leisure.watching(zen, front: "Zen"))
         #expect(!Leisure.watching(zen, front: "Friday Night Funkin'"))
-        #expect(Leisure.watching([hold("Stremio")], front: "Friday Night Funkin'")) // a real player counts anywhere
-        #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: zen, front: "Code") == nil)
+        #expect(Leisure.watching([hold("IINA")], front: "Friday Night Funkin'")) // a real player counts anywhere
+        #expect(!Leisure.watching([hold("Stremio")], front: "Brave Browser")) // Stremio holds while paused/behind
+        #expect(Leisure.watching([hold("Stremio")], front: "Stremio"))
+        #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: zen, front: "Code") == .studying) // coding, the browser video is behind
     }
 
     @Test("A game wins over a movie, and he only joins in when there's something to join")
@@ -33,6 +35,9 @@ struct LeisureTests {
         #expect(Leisure.detect(ps: game, macGames: [], holds: movie) == .gaming)
         #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: movie) == .watching)
         #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: []) == nil)
+        #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: [], front: "Microsoft PowerPoint") == .studying)
+        #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: [hold("IINA")], front: "Code") == .watching) // a real player counts anywhere
+        #expect(Leisure.detect(ps: "/usr/bin/zsh", macGames: [], holds: [], front: "Zen") == nil)
     }
 
     @Test("The pill widens for either, but only while idle")

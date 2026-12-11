@@ -14,6 +14,8 @@ public enum Intent: Equatable, Sendable {
     /// "Paste it" / "apply the changes": the last AI answer, pasted back where you were.
     /// `replace`: you said to replace the whole file.
     case bringBack(code: Bool, replace: Bool = false)
+    /// "Proofread this": the selected text, corrected in place.
+    case proofread
     case tests
     case commit
     case time
@@ -24,6 +26,8 @@ public enum Intent: Equatable, Sendable {
     case launch(String)
     /// A question for the web ("who is…", "price of…"): opens in Google AI Mode.
     case ask(String)
+    /// "What's next?" (start: false) or "Start it" (start: true): Rook's next quest, from Questline.
+    case quest(start: Bool)
     /// "What can you do?": the list of commands.
     case help
     case chat(String)
@@ -34,7 +38,7 @@ extension Intent {
     /// the robot works on his laptop. Chat and quick lookups just get the thinking wobble.
     public var isSlow: Bool {
         switch self {
-        case .music, .askAI, .explain, .fix, .bringBack, .watch: true
+        case .music, .askAI, .explain, .fix, .bringBack, .watch, .proofread: true
         default: false
         }
     }
@@ -49,12 +53,19 @@ public enum SearchSite: String, Sendable {
 /// shortcut: phrase rules, not model classification; move unmatched commands to Foundation Models
 /// guided generation if people phrase commands in ways these miss.
 public enum Router {
+    /// "Paste it" as Apple's en-IN recognizer heard it (2026-12-05 log): "Beast It", "Pay state", "pay date", "pastast it".
+    static func misheardPasteIt(_ t: String) -> Bool {
+        let w = t.split(separator: " ")
+        return w.count == 2 && ["pay", "pays", "beast", "best", "pace", "pest", "past", "pastast", "pasta", "based", "post", "paced", "paste"].contains(w[0])
+            && ["it", "state", "date", "eat", "at"].contains(w[1])
+    }
+
     public static func route(_ text: String) -> Intent {
         let text = fixAppNames(text)
         let t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
 
         // "paste, Ettu" was "paste it": a command that starts with paste is always this one.
-        if t.hasPrefix("paste") || t.hasPrefix("copy the") || ["past", "past it", "pest it", "paced it", "post it", "based it"].contains(t) || t.hasPrefix("replace it") || t.hasPrefix("replace the")
+        if t.hasPrefix("paste") || t.hasPrefix("copy the") || ["past", "past it", "pest it", "paced it", "post it", "based it"].contains(t) || misheardPasteIt(t) || t.hasPrefix("replace it") || t.hasPrefix("replace the")
             || has(t, "paste it", "paste the", "paste that", "paste karo", "paste kar", "paste wo", "apply it", "apply the", "apply that",
                    "le aao", "le ao", "bring it back", "bring back", "get the answer", "get the code", "get the fix", "correct code") {
             return .bringBack(code: !has(t, "answer", "reply", "jawab", "response", "explanation"),
@@ -82,6 +93,9 @@ public enum Router {
             ?? firstMatch(t, #"^(.+?)\s+(?:dekhna hai|dekhni hai|dekhte hai|dekhte hain|dekhenge|dekhna h)$"#) {
             return .watch(title)
         }
+        // Before "fix": "fix my grammar" is prose, not code.
+        if has(t, "proofread", "proof read", "fix my grammar", "fix the grammar", "check the grammar", "check my grammar", "grammar check", "grammar theek",
+                 "fix the spelling", "fix my spelling", "check the spelling", "check my spelling", "fix my english", "fix the english", "correct my english", "english theek", "english sahi") { return .proofread }
         // Any command that starts with "fix" ("fix", "fix these errors", "can you fix the loop").
         if t.firstMatch(of: /^(?:(?:hey )?nova,? )?(?:please |can you |could you |just |now )*fix\b/) != nil { return .fix }
         if has(t, "fix this", "fix it", "fix the code", "fix my code", "fix the error", "fix the bug", "fix kar", "theek kar", "thik kar") { return .fix }
@@ -91,6 +105,11 @@ public enum Router {
         // The on-device model has no clock, so it would make the time up.
         if has(t, "what time", "the time", "time kya", "kya time", "kitne baj", "what's the date", "whats the date", "what day is", "aaj kya date") { return .time }
         if t.contains("gold"), has(t, "rate", "price", "bhav", "kitna", "kya chal") { return .gold }
+        // Rook (Questline) plans the day; Nova reads his pick and starts it. Before music: "what's next" isn't "next song".
+        if ["start it", "start the quest", "start quest", "start my quest", "start studying", "let's start", "lets start", "shuru karo", "shuru karte hain"]
+            .contains(t.replacingOccurrences(of: #"^(?:hey nova,?\s+|nova,?\s+)"#, with: "", options: .regularExpression)) { return .quest(start: true) }
+        if has(t, "what's next", "whats next", "what next", "what should i do", "what do i do now", "what do i do next",
+               "ab kya karu", "ab kya karun", "kya karna hai", "next quest", "next task", "ask rook") { return .quest(start: false) }
         if Commands.wanted(t) { return .help }
         if let control = Music.control(t) { return .musicControl(control) }
         // Live things (prices, weather, scores) change too fast for Wikipedia: search them.
@@ -161,14 +180,5 @@ public enum Banter {
         if wantsJoke(text) { return true }
         if lastWasJoke || soundsDown(text) { return false }
         return roll < chance
-    }
-}
-
-public extension Router {
-    /// You're wrapping up the chat, so he stops listening for a reply.
-    static func endsChat(_ text: String) -> Bool {
-        let t = text.lowercased()
-        return ["bye", "good night", "goodnight", "that's all", "thats all", "that's it", "stop listening", "talk later",
-                "baad mein", "chal bye", "chalo bye", "bas kar", "chup"].contains { t.contains($0) }
     }
 }

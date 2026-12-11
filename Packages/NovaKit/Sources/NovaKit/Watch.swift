@@ -1,8 +1,8 @@
 import Foundation
 
 /// "I want to watch X" without Stremio: opens the title on a site you pick once.
-/// Either the site itself ("netflix.com": DuckDuckGo jumps to the title's page there) or a
-/// search link with `{title}` where the name goes.
+/// Either the site itself (a big streaming site's home page searches there; any other site,
+/// DuckDuckGo jumps to the title's page on it) or a search link with `{title}` where the name goes.
 public enum Watch {
     public static let key = "watchSite"
     /// The site you set, if any.
@@ -19,8 +19,26 @@ public enum Watch {
         return link
     }
 
+    /// Big streaming sites' own search pages, so their home page alone is enough.
+    /// shortcut: a fixed list (these sites publish no search template to read), add sites as people use them.
+    static let searches = [
+        "hotstar.com": "https://www.hotstar.com/in/explore?search_query={title}",
+        "netflix.com": "https://www.netflix.com/search?q={title}",
+        "primevideo.com": "https://www.primevideo.com/search/?phrase={title}",
+        "youtube.com": "https://www.youtube.com/results?search_query={title}",
+        "tv.apple.com": "https://tv.apple.com/search?term={title}",
+        "crunchyroll.com": "https://www.crunchyroll.com/search?q={title}",
+    ]
+
+    /// A known site's home page (any page on it) as its search link; anything else unchanged.
+    static func searchable(_ site: String) -> String {
+        guard !site.contains("{title}"), let host = URL(string: site)?.host()?.lowercased() else { return site }
+        return searches.first { host == $0.key || host.hasSuffix("." + $0.key) }?.value ?? site
+    }
+
     /// The page to open for a title.
     public static func url(for title: String, site: String) -> String? {
+        let site = searchable(site)
         if site.contains("{title}") { return site.replacingOccurrences(of: "{title}", with: encode(title)) }
         guard let host = URL(string: site)?.host() else { return nil }
         return jump(host) + encode(title)
@@ -28,7 +46,7 @@ public enum Watch {
 
     /// Only pages on your site (or the jump to it) may open.
     public static func allows(_ url: String, site: String?) -> Bool {
-        guard let site else { return false }
+        guard let site = site.map(searchable) else { return false }
         if let range = site.range(of: "{title}") { return url.hasPrefix(String(site[..<range.lowerBound])) }
         guard let host = URL(string: site)?.host() else { return false }
         return url.hasPrefix(jump(host))

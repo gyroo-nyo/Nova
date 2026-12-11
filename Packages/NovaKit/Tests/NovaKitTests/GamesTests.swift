@@ -24,6 +24,18 @@ struct GamesTests {
         #expect(Games.readable("Titanfall 2") && !Games.readable("P 3 R") && !Games.readable("DL 2 B 23654647"))
     }
 
+    @Test("A bottle's Start Menu shortcut starts through CrossOver's wine, and nothing else does")
+    func wineStart() {
+        let lnk = URL(fileURLWithPath: "/Volumes/hi/Bottles/Steam/drive_c/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/P3R.lnk")
+        let args = Games.wineStart(lnk)
+        #expect(args == ["--bottle", "Steam", "--start", "C:/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/P3R.lnk"])
+        #expect(Shell.isAllowed(Games.wine, args ?? []))
+        #expect(!Shell.isAllowed(Games.wine, ["--bottle", "Steam", "--start", "C:/windows/system32/cmd.exe"]))
+        #expect(!Shell.isAllowed(Games.wine, ["--bottle", "Steam", "--start", "C:/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/../x.lnk"]))
+        #expect(!Shell.isAllowed(Games.wine, ["--bottle", "Steam", "--cx-app", "C:/users/crossover/AppData/Roaming/Microsoft/Windows/Start Menu/P3R.lnk"]))
+        #expect(Games.skipsCrossOver("._P3R") && Games.skipsCrossOver("SmartSteamLoader_x64") && !Games.skipsCrossOver("P3R"))
+    }
+
     @Test("A running game is spotted; Windows itself, Steam and helpers aren't games")
     func playing() {
         let idle = #"C:\windows\system32\winedevice.exe"# + "\n" + #"C:\Program Files (x86)\Steam\steam.exe"#

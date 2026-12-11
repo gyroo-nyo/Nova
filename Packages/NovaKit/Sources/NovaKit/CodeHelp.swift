@@ -69,6 +69,26 @@ public enum CodeHelp {
         correct, reply with only one line: "No fix: " and why, in a short sentence.
         """
 
+    /// "Paste it" with the local model: another AI's whole answer, applied to your file.
+    public static let mergeSystem = """
+        Another AI answered a question about the file below. Apply the fix it recommends to the file: \
+        every change it says is needed, and nothing it calls optional or an alternative. Code it quotes \
+        as the current or broken version is not a change.
+        Reply with one or more edits in exactly this form and nothing else:
+        <<<<<<< SEARCH
+        exact lines copied from the file
+        =======
+        the lines to put there instead
+        >>>>>>> REPLACE
+        SEARCH must match the file exactly, whitespace included, and be just a few lines.
+        Then one last line starting with "Why:" saying what changed in a short sentence.
+        If the answer recommends no change to this file, reply with only one line: "No fix: " and why.
+        """
+
+    public static func mergePrompt(file: File, answer: String) -> String {
+        "The file \(file.name):\n```\n\(file.text.prefix(fileLimit))\n```\n\nAnother AI's answer about it:\n\n\(answer.prefix(fileLimit))"
+    }
+
     public static let fixSelectionSystem = """
         You fix bugs. Make the smallest change that fixes the problem; keep the code's style.
         Reply with the corrected code in one ``` block, the whole selection and nothing more, \
@@ -159,6 +179,97 @@ public enum CodeHelp {
     }
 
     /// The lines that change, as − and + lines, for the wink's preview.
+    /// "Paste it" with a function, block or line out of your file: the file with the old one swapped
+    /// for it, or nil when Nova can't tell which part it replaces (then it's pasted at the cursor).
+    public static func replaceBlock(_ snippet: String, in file: String) -> String? {
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
+        let isComment = { (s: String) in ["//", "#", "/*", "*", "--"].contains { trim(s).hasPrefix($0) } }
+        let lines = file.components(separatedBy: "\n")
+        let new = Array(snippet.components(separatedBy: "\n").drop { trim($0).isEmpty }.reversed().drop { trim($0).isEmpty }.reversed())
+        guard let a = new.firstIndex(where: { !trim($0).isEmpty && !isComment($0) }) else { return nil }
+        let anchor: Int, end: Int
+        if new[a...].filter({ !trim($0).isEmpty }).count == 1 {
+            // One line: the file line most like it (same start or end), if only one is.
+            let scores = lines.map { similarity(trim($0), trim(new[a])) }
+            guard let best = scores.max(), best >= 0.6, scores.filter({ $0 == best }).count == 1 else { return nil }
+            (anchor, end) = (scores.firstIndex(of: best)!, scores.firstIndex(of: best)!)
+        } else {
+            // A block: its first line, found once in the file, to where that block ends there.
+            let hits = lines.indices.filter { trim(lines[$0]) == trim(new[a]) }
+            guard hits.count == 1, blockEnd(new, from: a) == new.count - 1, let e = blockEnd(lines, from: hits[0]) else { return nil }
+            (anchor, end) = (hits[0], e)
+        }
+        // Comment lines above the answer's code replace the same lines in the file, when they're there.
+        let above = new[..<a]
+        let start = anchor >= above.count && zip(lines[(anchor - above.count)..<anchor], above).allSatisfy { trim($0) == trim($1) } ? anchor - above.count : anchor
+        // Indented like the code it replaces.
+        let pad = String(lines[anchor].prefix { $0 == " " || $0 == "\t" }), had = String(new[a].prefix { $0 == " " || $0 == "\t" })
+        let fitted = new.map { $0.hasPrefix(had) ? pad + $0.dropFirst(had.count) : $0 }
+        return (lines[..<start] + fitted + lines[(end + 1)...]).joined(separator: "\n")
+    }
+
+    /// The answer's first line of code is already in the file: pasting it at the cursor would only add a copy.
+    public static func isAlreadyIn(_ snippet: String, file: String) -> Bool {
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
+        guard let first = snippet.components(separatedBy: "\n").map(trim).first(where: { !$0.isEmpty && !["//", "#", "/*", "*", "--"].contains(where: $0.hasPrefix) }) else { return false }
+        return file.components(separatedBy: "\n").contains { trim($0) == first }
+    }
+
+    /// The last line of the block that starts at `start`: braces matched, else (Python, YAML) the
+    /// lines indented deeper. shortcut: braces inside strings or comments count too; parse if that bites.
+    static func blockEnd(_ lines: [String], from start: Int) -> Int? {
+        if lines[start].contains("{") {
+            var depth = 0
+            for i in start..<lines.count {
+                depth += lines[i].filter { $0 == "{" }.count - lines[i].filter { $0 == "}" }.count
+                if depth <= 0 { return i }
+            }
+            return nil
+        }
+        let indent = { (s: String) in s.prefix { $0 == " " || $0 == "\t" }.count }
+        var end = start
+        for i in (start + 1)..<lines.count where !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+            guard indent(lines[i]) > indent(lines[start]) else { break }
+            end = i
+        }
+        return end
+    }
+
+    /// How alike two lines are: 1 minus the characters you'd change (edit distance) over the longer one.
+    static func similarity(_ a: String, _ b: String) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        let (a, b) = (Array(a), Array(b))
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var diagonal = row[0]
+            row[0] = i
+            for j in 1...b.count {
+                let above = row[j]
+                row[j] = a[i - 1] == b[j - 1] ? diagonal : min(diagonal, above, row[j - 1]) + 1
+                diagonal = above
+            }
+        }
+        return 1 - Double(row[b.count]) / Double(max(a.count, b.count))
+    }
+
+    /// The model's answer when it ignores the SEARCH/REPLACE form and just gives the fixed lines in
+    /// code blocks (it did, 2026-12-05): each block swapped in for the code it fixes, or nil if any can't be.
+    public static func applyBlocks(_ reply: String, to text: String) -> String? {
+        let blocks = reply.matches(of: #/```[^\n]*\n(?<code>[\s\S]*?)\n?```/#).map { String($0.code) }
+        guard !blocks.isEmpty else { return nil }
+        var result = text
+        for block in blocks {
+            // Notes it tacked on ("// line 4: < instead of <=") aren't code: dropped unless the file has them.
+            let lines = block.components(separatedBy: "\n").map { line -> String in
+                guard let note = line.firstMatch(of: #/\s+(?://|#)[^"'`]*$/#)?.range, !text.contains(line[note].trimmingCharacters(in: .whitespaces)) else { return line }
+                return String(line[..<note.lowerBound])
+            }
+            guard let next = replaceBlock(lines.joined(separator: "\n"), in: result) else { return nil }
+            result = next
+        }
+        return result
+    }
+
     public static func diff(from old: String, to new: String) -> [String] {
         let change = new.components(separatedBy: "\n").difference(from: old.components(separatedBy: "\n"))
         return change.removals.map { if case let .remove(_, line, _) = $0 { "− " + line } else { "" } }

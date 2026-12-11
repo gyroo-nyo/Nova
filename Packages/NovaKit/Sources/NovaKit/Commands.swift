@@ -19,7 +19,8 @@ public enum Commands {
         Group(title: "Talk to Nova", symbol: "waveform", commands: [
             Command("Hey Nova", "Wakes him up. Say your command right after, then stop talking.", routed: false),
             Command("⌥ Space", "Talk without saying \"Hey Nova\".", routed: false),
-            Command("How's your day going?", "Anything that isn't a command is a chat. Keep talking: no need to say \"Hey Nova\" again.", routed: false),
+            Command("Hold right ⌘", "Talk while you hold it, let go to send.", routed: false),
+            Command("How's your day going?", "Anything that isn't a command is a chat.", routed: false),
             Command("What can you do?", "Opens this list."),
         ]),
         Group(title: "Music", symbol: "music.note", commands: [
@@ -52,6 +53,9 @@ public enum Commands {
         Group(title: "Code help (local)", symbol: "wrench.and.screwdriver", commands: [
             Command("Kya dikkat hai?", "Reads your selection, open file and screen and says what's wrong in a line. Runs on your Mac (Ollama)."),
             Command("Fix this", "Fixes the selection or the open file. Shows the change and waits for ⏎ first."),
+        ]),
+        Group(title: "Writing", symbol: "text.cursor", commands: [
+            Command("Proofread this", "Fixes the spelling and grammar of the text you've selected, right where it is."),
         ]),
         Group(title: "Ask an AI", symbol: "bubble.left.and.text.bubble.right", commands: [
             Command("Ask ChatGPT what a monad is", "Sends it to the ChatGPT app, in your own account. Claude and Gemini work too."),

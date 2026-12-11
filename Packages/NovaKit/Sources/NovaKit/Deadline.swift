@@ -17,29 +17,41 @@ public func withDeadline<T: Sendable>(
             let value = try? await operation()
             once.resume(with: value)
         }
-        Task {
+        // Cancelled when the work finishes first (ResumeOnce), so no timer outlives it.
+        once.setTimer(Task {
             try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
             work.cancel()
             once.resume(with: nil)
-        }
+        })
     }
 }
 
 /// Resumes a continuation exactly once, from whichever side gets there first.
 private final class ResumeOnce<T: Sendable>: Sendable {
-    private let state = Mutex<(continuation: CheckedContinuation<T, Never>?, done: Bool)>((nil, false))
+    private let state = Mutex<(continuation: CheckedContinuation<T, Never>?, done: Bool, timer: Task<Void, Never>?)>((nil, false, nil))
 
     func set(_ continuation: CheckedContinuation<T, Never>) {
         state.withLock { $0.continuation = continuation }
     }
 
+    func setTimer(_ timer: Task<Void, Never>) {
+        let done = state.withLock { s in
+            if !s.done { s.timer = timer }
+            return s.done
+        }
+        if done { timer.cancel() }
+    }
+
     func resume(with value: T) {
-        let continuation = state.withLock { s -> CheckedContinuation<T, Never>? in
-            guard !s.done, let c = s.continuation else { return nil }
+        let (continuation, timer) = state.withLock { s -> (CheckedContinuation<T, Never>?, Task<Void, Never>?) in
+            guard !s.done, let c = s.continuation else { return (nil, nil) }
             s.done = true
             s.continuation = nil
-            return c
+            defer { s.timer = nil }
+            return (c, s.timer)
         }
+        timer?.cancel()
         continuation?.resume(returning: value)
     }
 }

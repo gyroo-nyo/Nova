@@ -56,6 +56,18 @@ actor AppleModel: ModelBackend {
         return try await session.respond(to: "Request: \(vibe)\nNow: \(moment)", generating: SongPick.self, options: options).content.search
     }
 
+    /// A structured answer, so the model can't wrap it in "Here's the corrected text:".
+    @Generable struct Written {
+        @Guide(description: "The finished text and nothing else")
+        var text: String
+    }
+
+    func write(_ text: String, instructions: String) async throws -> String {
+        let session = LanguageModelSession(model: Self.model, instructions: instructions)
+        // Greedy: the same screen gives the same draft, and the small model rambles less.
+        return try await session.respond(to: text, generating: Written.self, options: GenerationOptions(sampling: .greedy)).content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func reply(to text: String, history: [String]) async throws -> String {
         if session == nil || ContinuousClock.now - lastUsed > .seconds(Self.forgetAfter) {
             session = LanguageModelSession(model: Self.model, instructions: Self.instructions)

@@ -10,6 +10,8 @@ let deskLog = Logger(subsystem: "dev.nova.Nova", category: "desk")
 /// boxes and Music. A protocol so `Assistant` can be tested without them.
 @MainActor
 public protocol Desk {
+    /// Opens the editor's diff of a fix: the old copy Nova kept against the file it wrote.
+    func showDiff(old: String, new: String) async
     /// Text selected in the front app, if any.
     func selectedText() async -> String?
     /// The front window as PNG, its app's name, and the text read off it.
@@ -22,6 +24,8 @@ public protocol Desk {
     func frontApp() -> (id: String, name: String)?
     /// The file open in the front window (VS Code, Xcode…) and whether it has unsaved changes.
     func frontDocument() -> (url: URL, unsaved: Bool)?
+    /// The same, for an app that may be behind another (you asked from the AI app's window).
+    func document(in bundleID: String) -> (url: URL, unsaved: Bool)?
     /// All the text in the front editor, as it is on screen (unsaved or never-saved files too).
     func editorText(in bundleID: String) async -> String?
     /// Waits for the AI app to finish answering, then presses its Copy button: the last code
@@ -29,6 +33,8 @@ public protocol Desk {
     func copyReply(from bundleID: String, code: Bool) async -> String?
     /// Brings the app forward and pastes the text at its cursor, or over the whole file.
     func pasteText(_ text: String, into bundleID: String, replaceAll: Bool) async -> Bool
+    /// Pastes at the cursor of the app in front, then puts your clipboard back. False without Accessibility.
+    func insert(_ text: String) async -> Bool
     /// Plays a Music playlist by its exact name.
     func playPlaylist(_ name: String) async -> Bool
     /// Your playlists' names.
@@ -47,7 +53,9 @@ public protocol Desk {
 
 public extension Desk {
     func frontDocument() -> (url: URL, unsaved: Bool)? { nil }
+    func document(in bundleID: String) -> (url: URL, unsaved: Bool)? { nil }
     func editorText(in bundleID: String) async -> String? { nil }
+    func insert(_ text: String) async -> Bool { false }
 }
 
 public struct Screenshot: Sendable {
@@ -56,7 +64,16 @@ public struct Screenshot: Sendable {
 }
 
 @MainActor
+public extension Desk {
+    func showDiff(old: String, new: String) async {}
+}
+
 public struct MacDesk: Desk {
+    public func showDiff(old: String, new: String) async {
+        guard FileManager.default.isExecutableFile(atPath: Shell.vscode) else { return }
+        _ = try? await Shell.run(Shell.vscode, ["--reuse-window", "--diff", old, new])
+    }
+
     public init() {}
 
     public func selectedText() async -> String? {
@@ -88,8 +105,14 @@ public struct MacDesk: Desk {
               let front = NSWorkspace.shared.frontmostApplication,
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
               let window = content.windows.first(where: {
-                  $0.owningApplication?.processID == front.processIdentifier && $0.windowLayer == 0 && $0.frame.width > 100
-              }) else { return nil }
+                  // By bundle too: an app that relaunched itself (Discord's updater) can report pid -1 (2026-12-06).
+                  let owner = $0.owningApplication
+                  return (owner?.processID == front.processIdentifier || (front.bundleIdentifier != nil && owner?.bundleIdentifier == front.bundleIdentifier))
+                      && $0.windowLayer == 0 && $0.frame.width > 100
+              }) else {
+                  deskLog.error("no window to capture for \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?", privacy: .public)")
+                  return nil
+              }
         let config = SCStreamConfiguration()
         config.width = Int(window.frame.width * 2)
         config.height = Int(window.frame.height * 2)
@@ -98,7 +121,12 @@ public struct MacDesk: Desk {
             deskLog.error("screenshot failed (Screen Recording allowed: \(CGPreflightScreenCaptureAccess(), privacy: .public))")
             return nil
         }
-        let lines = (try? await RecognizeTextRequest().perform(on: image))?.compactMap { $0.topCandidates(1).first?.string } ?? []
+        // The older VN request, fast: on macOS 27 the accurate model fails (e5rt error) and the Swift
+        // RecognizeTextRequest returns no lines even in fast mode (2026-12-06). The rough read is only a hint.
+        let read = VNRecognizeTextRequest()
+        read.recognitionLevel = .fast
+        try? VNImageRequestHandler(cgImage: image).perform([read])
+        let lines = (read.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         return Screenshot(png: png, app: front.localizedName ?? "this window", lines: lines)
     }
 
@@ -163,7 +191,11 @@ public struct MacDesk: Desk {
     }
 
     public func frontDocument() -> (url: URL, unsaved: Bool)? {
-        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier.flatMap(document(in:))
+    }
+
+    public func document(in bundleID: String) -> (url: URL, unsaved: Bool)? {
+        guard let front = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
         let app = AXUIElementCreateApplication(front.processIdentifier)
         var window: CFTypeRef?, document: CFTypeRef?, title: CFTypeRef?, edited: CFTypeRef?
         // swiftlint:disable force_cast
@@ -179,7 +211,8 @@ public struct MacDesk: Desk {
     }
 
     public func editorText(in bundleID: String) async -> String? {
-        guard trusted(prompt: true), let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+        // Select All and ⌘C go to the front app: bring the editor forward, not the AI app you asked from.
+        guard trusted(prompt: true), let app = await bringForward(bundleID) else { return nil }
         let board = NSPasteboard.general
         let saved = board.string(forType: .string), count = board.changeCount
         if bundleID == "com.microsoft.VSCode" {
@@ -266,6 +299,23 @@ public struct MacDesk: Desk {
             try? await Task.sleep(for: .milliseconds(250))
         }
         press(0x09, command: true)
+        return true
+    }
+
+    public func insert(_ text: String) async -> Bool {
+        guard trusted(prompt: true) else { return false }
+        let board = NSPasteboard.general
+        let saved = board.pasteboardItems?.map { item in item.types.compactMap { t in item.data(forType: t).map { (t, $0) } } } ?? []
+        board.clearContents()
+        board.setString(text, forType: .string)
+        press(0x09, command: true) // ⌘V
+        try? await Task.sleep(for: .milliseconds(400)) // let the app read it before the old clipboard returns
+        board.clearContents()
+        board.writeObjects(saved.map { pairs in
+            let item = NSPasteboardItem()
+            for (type, data) in pairs { item.setData(data, forType: type) }
+            return item
+        })
         return true
     }
 

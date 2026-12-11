@@ -1,3 +1,4 @@
+import Accelerate
 @preconcurrency import AVFoundation
 import CoreAudio
 import CoreMedia
@@ -49,7 +50,9 @@ final class SpeechEngine {
     /// The last 30s of mic audio at 16 kHz, for Whisper. Times are `systemUptime`.
     let ring = AudioRing(seconds: 30)
 
-    private let audioEngine = AVAudioEngine()
+    /// Replaced at every stop: an engine kept through sleep holds the old device ID, and on wake
+    /// Apple's input unit spins on it forever while `inputFormat` waits on it (froze Nova 11 Dec).
+    private var audioEngine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var resultTasks: [Task<Void, Never>] = []
@@ -58,6 +61,8 @@ final class SpeechEngine {
     private var watchdog: Task<Void, Never>?
     /// Last time the mic delivered audio. If it goes quiet, the engine has stopped.
     private var lastAudioAt = ProcessInfo.processInfo.systemUptime
+    /// Watchdog restarts since audio last arrived; each next one waits longer (Power.micRetryDelay).
+    private var failedRestarts = 0
     private(set) var isRunning = false
     /// Set when a file is played through the pipeline instead of the mic (self-test).
     private var replayTask: Task<Void, Never>?
@@ -103,8 +108,9 @@ final class SpeechEngine {
         ring.restartStream()
         let analyzer = SpeechAnalyzer(modules: transcribers)
         let context = AnalysisContext()
-        // Your Stremio titles and games too, so "Steel Ball Run" isn't heard as "steel golden".
-        context.contextualStrings[.general] = Self.vocabulary + Stremio.library().map(\.name) + Games.installed().filter(\.isGame).map(\.title)
+        // Your Stremio titles and games too, so "Steel Ball Run" isn't heard as "steel golden". Read off the main thread.
+        let names = await Task.detached { Stremio.library().map(\.name) + Games.installed().filter(\.isGame).map(\.title) }.value
+        context.contextualStrings[.general] = Self.vocabulary + names
         try? await analyzer.setContext(context)
         let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
         self.analyzer = analyzer
@@ -142,15 +148,23 @@ final class SpeechEngine {
         }
 
         self.targetFormat = targetFormat
-        try await analyzer.start(inputSequence: stream)
-        if let file {
-            try startReplay(file)
-            isRunning = true
-            return
+        do {
+            try await analyzer.start(inputSequence: stream)
+            if let file { try startReplay(file) }
+        } catch {
+            await tearDown() // half-built state would make every later start fail
+            throw error
         }
-        try startMicrophone()
         isRunning = true
-        novaLog.info("listening started")
+        if file != nil { return }
+        do {
+            try startMicrophone()
+            novaLog.info("listening started")
+        } catch {
+            // No mic right now (lid closed, tap refused): stay running, and the watchdog below retries.
+            novaLog.error("mic didn't start: \(error.localizedDescription, privacy: .public); retrying")
+            lastAudioAt = ProcessInfo.processInfo.systemUptime
+        }
 
         // macOS stops AVAudioEngine whenever the audio setup changes (a call starts,
         // headphones connect, another app grabs the mic). Restart it when that happens.
@@ -164,13 +178,16 @@ final class SpeechEngine {
                 self?.restartMicrophone()
             }
         }
-        // Belt and braces: if no audio has arrived for 3 seconds, restart anyway.
+        failedRestarts = 0
+        // Belt and braces: if no audio has arrived for 3 seconds, restart anyway; with no mic at
+        // all (lid closed), try less and less often, up to once a minute. `stop()` cancels this.
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, self.isRunning else { continue }
-                if ProcessInfo.processInfo.systemUptime - self.lastAudioAt > 3 {
-                    novaLog.error("mic went silent; restarting")
+                guard !Task.isCancelled, let self, self.isRunning else { continue }
+                if ProcessInfo.processInfo.systemUptime - self.lastAudioAt > Power.micRetryDelay(afterFailedRestarts: self.failedRestarts) {
+                    novaLog.error("mic went silent; restarting (try \(self.failedRestarts + 1, privacy: .public))")
+                    self.failedRestarts += 1
                     self.restartMicrophone()
                 }
             }
@@ -185,6 +202,11 @@ final class SpeechEngine {
 
     func stop() async {
         guard isRunning else { return }
+        isRunning = false // before any await, so the watchdog can't restart the mic mid-stop
+        await tearDown()
+    }
+
+    private func tearDown() async {
         watchdog?.cancel()
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
@@ -195,13 +217,14 @@ final class SpeechEngine {
             audioEngine.inputNode.removeTap(onBus: 0)
             audioEngine.stop()
         }
+        audioEngine = AVAudioEngine() // binds to a device only when start() touches inputNode
         input?.finish()
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+        // Bounded: a stalled finalize would block every later turn-on/off and screen change queued behind it.
+        if let analyzer { _ = await withDeadline(seconds: 2) { try await analyzer.finalizeAndFinishThroughEndOfInput() } }
         resultTasks.forEach { $0.cancel() }
         resultTasks = []
         analyzer = nil
         input = nil
-        isRunning = false
     }
 
     /// The mic Nova listens through: the system input by default (your earphones when they're
@@ -259,6 +282,7 @@ final class SpeechEngine {
                 Task { @MainActor in
                     guard let self else { return }
                     self.lastAudioAt = ProcessInfo.processInfo.systemUptime
+                    self.failedRestarts = 0
                     self.onLevel(level)
                 }
             }
@@ -271,7 +295,7 @@ final class SpeechEngine {
         audioEngine.prepare()
         try audioEngine.start()
         lastAudioAt = ProcessInfo.processInfo.systemUptime
-        novaLog.info("mic started: \(source.sampleRate, privacy: .public) Hz, \(source.channelCount, privacy: .public) ch")
+        novaLog.info("mic started: \(source.sampleRate, privacy: .public) Hz, \(source.channelCount, privacy: .public) ch; recognizer takes \(target.sampleRate, privacy: .public) Hz \(target.commonFormat == .pcmFormatFloat32 ? "float" : "int", privacy: .public)\(target == whisperFormat ? " (one conversion)" : "", privacy: .public)")
     }
 
     private func startReplay(_ url: URL) throws {
@@ -321,6 +345,7 @@ final class SpeechEngine {
         novaLog.info("replaying \(url.lastPathComponent, privacy: .public)")
     }
 
+    // shortcut: keeps the same engine so configObserver still hears it; a mic yanked mid-listen may hit the same Apple spin, swap the engine here too (and re-register the observer) if it does.
     private func restartMicrophone() {
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
@@ -329,7 +354,7 @@ final class SpeechEngine {
             try startMicrophone()
         } catch {
             novaLog.error("mic restart failed: \(error.localizedDescription, privacy: .public)")
-            lastAudioAt = ProcessInfo.processInfo.systemUptime // try again in 3s
+            lastAudioAt = ProcessInfo.processInfo.systemUptime // the watchdog tries again, after a longer wait
         }
     }
 
@@ -365,24 +390,38 @@ private enum MicTap {
         ring: AudioRing,
         onLevel: @escaping @Sendable (Double) -> Void
     ) -> AVAudioNodeTapBlock {
-        { buffer, _ in
+        // When the recognizer takes the ring's own format, one conversion feeds both.
+        let shared = target == whisperFormat
+        // The ring copies what it's given, so its conversion reuses one buffer (0.5 s; a bigger tap
+        // gets a fresh one). The recognizer's can't be reused: it reads each buffer later.
+        let ringBuffer = AVAudioPCMBuffer(pcmFormat: whisperFormat, frameCapacity: 8192)
+        return { buffer, _ in
             let now = ProcessInfo.processInfo.systemUptime
             onLevel(level(of: buffer))
 
-            if let output = convert(buffer, with: converter, to: target) {
-                continuation.yield(AnalyzerInput(buffer: output))
-            }
-            if let mono = convert(buffer, with: whisperConverter, to: whisperFormat),
-               let samples = mono.floatChannelData?[0] {
+            let output = convert(buffer, with: converter, to: target)
+            let mono = shared ? output : convert(buffer, with: whisperConverter, to: whisperFormat, reusing: ringBuffer)
+            if let mono, let samples = mono.floatChannelData?[0] {
                 ring.append(Array(UnsafeBufferPointer(start: samples, count: Int(mono.frameLength))), endingAt: now)
+            }
+            if let output {
+                continuation.yield(AnalyzerInput(buffer: output))
             }
         }
     }
 
-    private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat,
+                                reusing spare: AVAudioPCMBuffer? = nil) -> AVAudioPCMBuffer? {
         let ratio = format.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        let output: AVAudioPCMBuffer
+        if let spare, spare.frameCapacity >= capacity {
+            spare.frameLength = 0
+            output = spare
+        } else {
+            guard let fresh = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+            output = fresh
+        }
         var consumed = false
         var error: NSError?
         converter.convert(to: output, error: &error) { _, status in
@@ -400,9 +439,7 @@ private enum MicTap {
     /// RMS of the first channel, mapped to 0...1 on a rough speech scale.
     private static func level(of buffer: AVAudioPCMBuffer) -> Double {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        var sum: Float = 0
-        for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
-        let rms = sqrt(sum / Float(buffer.frameLength))
+        let rms = vDSP.rootMeanSquare(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)))
         let db = 20 * log10(max(rms, 1e-6))
         return Double(min(max((db + 55) / 40, 0), 1)) // -55 dB → 0, -15 dB → 1
     }

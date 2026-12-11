@@ -74,6 +74,16 @@ actor WhisperTranscriber {
         }
     }
 
+    /// Frees the model's memory; `load()` brings it back from disk.
+    func unload() async {
+        guard status == .ready, let pipe else { return }
+        self.pipe = nil
+        promptTokens = nil
+        status = .notLoaded
+        await pipe.unloadModels()
+        novaLog.info("whisper unloaded after \(Power.whisperUnloadAfter / 60, format: .fixed(precision: 0), privacy: .public) min unused")
+    }
+
     private var isFailed: Bool {
         if case .failed = status { return true }
         return false

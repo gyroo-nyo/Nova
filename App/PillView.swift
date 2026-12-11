@@ -44,18 +44,23 @@ struct PillView: View {
         .clipShape(shape)
         .overlay(alignment: .topTrailing) {
             // He sits on the band's bottom edge on the right shoulder, legs hanging below it.
-            BuddyView(
-                state: model.state,
-                micLevel: model.micLevel,
-                reply: model.content.reply,
-                pillWidth: layout.width,
-                shoulder: layout.shoulder,
-                canWalk: layout.isExpanded,
-                working: model.working,
-                leisure: model.leisure,
-                onPoint: { model.pointed = $0 }
-            )
-                .frame(width: layout.shoulder, height: layout.bandHeight, alignment: .bottom)
+            // Not drawn while nobody can see him: that stops every loop, timer and animation at once.
+            if model.visible {
+                BuddyView(
+                    state: model.state,
+                    micLevel: model.micLevel,
+                    reply: model.content.reply,
+                    pillWidth: layout.width,
+                    shoulder: layout.shoulder,
+                    canWalk: layout.isExpanded,
+                    working: model.working,
+                    leisure: model.leisure,
+                    calm: model.calm,
+                    onPoint: { model.pointed = $0 }
+                )
+                    .id(model.buddyEpoch)
+                    .frame(width: layout.shoulder, height: layout.bandHeight, alignment: .bottom)
+            }
         }
         .animation(resize, value: layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

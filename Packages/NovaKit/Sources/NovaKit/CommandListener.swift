@@ -178,6 +178,21 @@ public struct CommandListener: Sendable {
         return .wake
     }
 
+    /// Push-to-talk on a held key: silence doesn't end it, letting go (`release`) does.
+    public private(set) var held = false
+
+    public mutating func startHeld(now: Double) -> ListenerOutput {
+        let output = startManually(now: now)
+        held = true
+        return output
+    }
+
+    /// The key came up: the command ends here, whatever was said.
+    public mutating func release(now: Double) -> ListenerOutput? {
+        guard held, wokeAt != nil else { return nil }
+        return finish(at: now, allowEmpty: true)
+    }
+
     /// Feed the mic level (0...1) every time it's measured. Enables voice-mode endings.
     public mutating func hear(level: Double, at time: Double) {
         let step = lastLevelAt > -Double.infinity ? min(max(time - lastLevelAt, 0), 0.25) : 0
@@ -256,6 +271,7 @@ public struct CommandListener: Sendable {
         if now - wokeAt >= config.maxCommandDuration {
             return finish(at: now, allowEmpty: hasSpoken) ?? cancelled()
         }
+        if held { return nil }
         if usesLevels(at: now) {
             if hasSpoken {
                 if now - lastVoiceAt >= config.voiceEndSilence { return finish(at: now, allowEmpty: true) }
@@ -385,7 +401,7 @@ public struct CommandListener: Sendable {
             if firstFinalAt == nil { firstFinalAt = event.time }
             lastChangeAt = event.time
             // In voice mode the mic decides when you're done; a final can come mid-sentence.
-            if config.sources.isSubset(of: Set(finals.keys)), !usesLevels(at: event.time) {
+            if !held, config.sources.isSubset(of: Set(finals.keys)), !usesLevels(at: event.time) {
                 return finish(at: event.time)
             }
             return .partial(bestText)
@@ -433,6 +449,7 @@ public struct CommandListener: Sendable {
         wokeAt = nil
         rawText = [:]
         manual = false
+        held = false
         wakeStreamStart = nil
         voicedSinceWake = 0
         finals = [:]

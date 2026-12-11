@@ -17,7 +17,7 @@ Apps it drives: **Ghostty** (terminal), **VS Code**, **Zen** (browser) and **Mus
 | Wake / talk | Push-to-talk on ⌥Space first, then the "Hey Nova" wake word | A hotkey is reliable to start with |
 | Speech to text | Apple `SpeechAnalyzer` (en-IN + hi-IN) for the wake word and live words; the mic level decides when you've finished; **WhisperKit** (large-v3 turbo, 626 MB, on-device) transcribes the whole clip for the final text, with a romanized Hinglish prompt | Tested: Whisper writes "kya kar raha hai tu" correctly where Apple wrote "Yadikatesh". Apple's text is the fallback if Whisper is slow (8s deadline) or missing |
 | Intent and tools | Apple Foundation Models (on-device model with tool calling) | Free, fast, private; routes commands to tools |
-| Code reasoning | Ollama + `qwen2.5-coder:7b` (local, ~5 GB) | The on-device Apple model is too small to fix code reliably |
+| Code reasoning and writing | Ollama + `qwen3:8b` (local, ~5 GB) | The on-device Apple model is too small to fix code reliably |
 | Optional cloud | Claude API behind the same `ModelBackend` protocol, off by default | Shows the swappable design |
 | Screen context | ScreenCaptureKit + Vision OCR (on-device) | "This" works in any app |
 | Selected text | Accessibility API | "Search this" or "fix this" on highlighted text |

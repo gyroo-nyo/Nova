@@ -22,6 +22,8 @@ struct BuddyView: View {
     var working = false
     /// You're playing a game or watching a movie: while idle he's on his sofa doing the same on a little TV.
     var leisure: Leisure? = nil
+    /// Idle and quiet for a minute (HUDModel.calm): only breath and blinks, no groove.
+    var calm = false
     /// Called with how many of the reply's important bits he has pointed at so far.
     var onPoint: (Int) -> Void = { _ in }
 
@@ -141,7 +143,7 @@ struct BuddyView: View {
                    x: walkPosition(at: context.date))
         }
         .background(alignment: .bottom) { gameCorner }
-        .task(id: "\(state)-\(working)-\(String(describing: state == .idle ? leisure : nil))") { await animate() }
+        .task(id: "\(state)-\(working)-\(String(describing: state == .idle ? leisure : nil))-\(state == .idle && calm)") { await animate() }
         .task(id: state) { await idleLife() }
         .task(id: working && state == .thinking) { await panic() }
         .onAppear {
@@ -271,15 +273,16 @@ struct BuddyView: View {
             .rotationEffect(.degrees(angle), anchor: .top)
     }
 
-    /// Seen from behind the lid: a lid with a dot on it, and the base's edge under it.
+    /// Seen from behind the lid: dark with a cream rim and a cream dot (like his gamepad), so it
+    /// stands out on his cream body; the base's edge under it.
     private var laptop: some View {
         VStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(Theme.onHud)
-                .overlay(RoundedRectangle(cornerRadius: 1.5, style: .continuous).strokeBorder(Theme.hud, lineWidth: 0.6))
-                .frame(width: 12, height: 7)
-                .overlay { Circle().fill(Theme.hud).frame(width: 1.8, height: 1.8) }
-            Capsule().fill(Theme.onHud).frame(width: 15, height: 1.5)
+            RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                .fill(Theme.hud)
+                .overlay(RoundedRectangle(cornerRadius: 1.8, style: .continuous).strokeBorder(Theme.onHud, lineWidth: 1))
+                .frame(width: 15, height: 9)
+                .overlay { Circle().fill(Theme.onHud).frame(width: 2.2, height: 2.2) }
+            Capsule().fill(Theme.onHud).frame(width: 18, height: 1.8)
         }
         .scaleEffect(laptopOut ? 1 : 0.7, anchor: .bottom)
         .opacity(laptopOut ? 1 - abs(yaw) : 0)
@@ -384,9 +387,9 @@ struct BuddyView: View {
                 .overlay(RoundedRectangle(cornerRadius: 1.2, style: .continuous).strokeBorder(Theme.hud, lineWidth: 0.5))
                 .frame(width: 13, height: 3)
                 .offset(x: dir * 10, y: 1.8)
-            RoundedRectangle(cornerRadius: 1.2, style: .continuous).fill(Theme.onHud)
-                .overlay(RoundedRectangle(cornerRadius: 1.2, style: .continuous).strokeBorder(Theme.hud, lineWidth: 0.5))
-                .overlay { Circle().fill(Theme.hud).frame(width: 1.5, height: 1.5) }
+            RoundedRectangle(cornerRadius: 1.2, style: .continuous).fill(Theme.hud)
+                .overlay(RoundedRectangle(cornerRadius: 1.2, style: .continuous).strokeBorder(Theme.onHud, lineWidth: 0.8))
+                .overlay { Circle().fill(Theme.onHud).frame(width: 1.5, height: 1.5) }
                 .frame(width: 5.5, height: 9)
                 .rotationEffect(.degrees(dir * 14), anchor: .bottom)
                 .offset(x: dir * 14.5, y: -6.6)
@@ -491,13 +494,15 @@ struct BuddyView: View {
     private func animate() async {
         let pose = self.pose
         let entrance = BuddyPose.arrival(from: lastState, to: state)
+        // Calming down mid-groove eases him to rest instead of snapping.
+        let calming = calm && state == .idle && lastState == .idle && !reduceMotion
         lastState = state
         var snap = Transaction()
         snap.disablesAnimations = true
         let wasOnCouch = couch
         freezeWalk() // a walk the old state left in flight stops where he is; the next one starts from there
         // Snap out of the previous state's loop so nothing leaks into this one.
-        withTransaction(snap) {
+        withTransaction(calming ? Transaction(animation: .easeInOut(duration: 0.6)) : snap) {
             hop = 0
             glance = 0
             vibeTilt = 0
@@ -548,7 +553,9 @@ struct BuddyView: View {
                 phonesNeck = phonesOnNeck ? 1 : 0
             }
             withTransaction(snap) { eyeState = state }
-            if let leisure, state == .idle {
+            if leisure == .studying, state == .idle {
+                withTransaction(snap) { laptopOut = true; headDip = 1.2; armL = -Self.armHold; armR = Self.armHold }
+            } else if let leisure, state == .idle {
                 withTransaction(snap) {
                     showing = leisure
                     couch = true
@@ -598,8 +605,8 @@ struct BuddyView: View {
         switch pose.loop {
         case .vibe:
             if let leisure, state == .idle {
-                if leisure == .gaming { await game() } else { await movie() }
-            } else {
+                switch leisure { case .gaming: await game(); case .watching: await movie(); case .studying: await study() }
+            } else if !calm {
                 await vibe()
             }
         case .wobble:
@@ -682,6 +689,119 @@ struct BuddyView: View {
                   await walk(to: target, speed: 22, brisk: false),
                   await pause(0.7) else { return }
             i += 1
+        }
+    }
+
+    /// You're coding or studying, so he works too, on his seat, never still for long: in the zone
+    /// (typing with a head bob, swaying, legs kicking, the odd note off his headphones), a big Enter
+    /// (wind up, slam, antenna boing), stuck on a bug (leans in close, eyes dart, scratches his head,
+    /// "hmm"), then "aha!" with a hop, and now and then a stretch. Silent: you're working.
+    @MainActor
+    private func study() async {
+        let type = Animation.easeInOut(duration: 0.1).repeatForever(autoreverses: true)
+        func typing(_ on: Bool) {
+            if on { withAnimation(type) { typeTap = 1 } } else { withAnimation(.easeOut(duration: 0.1)) { typeTap = 0 } }
+        }
+        func say(_ text: String) {
+            puff = text
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { puffShown = true }
+        }
+        func hush() { withAnimation(.easeOut(duration: 0.25)) { puffShown = false } }
+        func home() {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                armL = -Self.armHold; armR = Self.armHold; headDip = 1.2; tilt = 0; glance = 0; dart = 0
+                lean = 0; vibeTilt = 0; squash = 1; antennaSway = 0; legSwing = 0
+            }
+        }
+
+        // Laptop out with a little hop, like he means it.
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.6)) { hop = 3; squash = 0.94 }
+        guard await pause(0.14) else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { hop = 0; squash = 1; laptopOut = true }
+        home()
+        guard await pause(0.4) else { return }
+
+        var round = 0
+        while !Task.isCancelled {
+            // 1. In the zone: types and grooves along, swaying side to side, legs kicking.
+            typing(true)
+            for beat in 0..<(8 + round % 3 * 2) {
+                let side: Double = beat % 2 == 0 ? 1 : -1
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
+                    vibeTilt = 5 * side; headDip = 1.6; legSwing = 10 * side
+                }
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.4).delay(0.08)) { antennaSway = -8 * side }
+                guard await pause(0.18) else { return }
+                withAnimation(.easeOut(duration: 0.2)) { headDip = 1.0 }
+                if beat == 3, round % 2 == 0 {
+                    var snap = Transaction(); snap.disablesAnimations = true
+                    withTransaction(snap) { notePhase = 0; noteVisible = true }
+                    withAnimation(.linear(duration: 1.4)) { notePhase = 1 }
+                }
+                guard await pause(0.2) else { return }
+            }
+            // 2. Enter: wind up, slam, squash, antenna boing.
+            typing(false)
+            withAnimation(.easeOut(duration: 0.22)) { armR = -70; vibeTilt = -6; headDip = 0.4; legSwing = 0 }
+            guard await pause(0.26) else { return }
+            withAnimation(.spring(response: 0.14, dampingFraction: 0.5)) { armR = Self.armHold + 6; squash = 0.9; headDip = 2; vibeTilt = 0 }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.25)) { antennaSway = 16 }
+            guard await pause(0.16) else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { squash = 1.04; antennaSway = 0 }
+            guard await pause(0.45) else { return }
+
+            if round % 2 == 1 {
+                // 3. A bug: leans in close, eyes darting along the screen.
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { headDip = 2.4; squash = 0.95; vibeTilt = 0 }
+                for d in [-1.6, 1.6, -1.2, 1.4] as [CGFloat] {
+                    withAnimation(.easeOut(duration: 0.12)) { dart = d }
+                    guard await pause(0.26) else { return }
+                }
+                // ...then sits back and scratches his head, "hmm".
+                say("hmm")
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { dart = 0; headDip = 0; squash = 1; tilt = 10; glance = 1.6; armL = 150 }
+                guard await pause(0.35) else { return }
+                for t in [138.0, 154, 138, 152] {
+                    withAnimation(.easeInOut(duration: 0.13)) { armL = t; antennaSway = t > 145 ? -5 : 3 }
+                    guard await pause(0.15) else { return }
+                }
+                guard await pause(0.5) else { return }
+                // "aha!": a hop, antenna springs, straight back to it.
+                hush()
+                guard await pause(0.15) else { return }
+                say("aha!")
+                withAnimation(.spring(response: 0.2, dampingFraction: 0.55)) { hop = 5; squash = 1.1; tilt = 0; glance = 0; armL = -Self.armHold }
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.2)) { antennaSway = 18 }
+                guard await pause(0.18) else { return }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hop = 0; squash = 0.94 }
+                guard await pause(0.14) else { return }
+                home()
+                guard await pause(0.6) else { return }
+                hush()
+            } else if round % 4 == 2 {
+                // 4. A stretch: arms up and out, then shakes it off.
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.75)) { armL = 125; armR = -125; squash = 1.08; headDip = 0; tilt = -8 } // a V, clear of his face
+                guard await pause(1.0) else { return }
+                for side in [1.0, -1.0, 1.0] {
+                    withAnimation(.easeInOut(duration: 0.14)) { vibeTilt = 6 * side; antennaSway = -9 * side }
+                    guard await pause(0.15) else { return }
+                }
+                home()
+                guard await pause(0.4) else { return }
+            } else {
+                // 5. Reading it back: eyes sweep two lines, a nod at each.
+                withAnimation(.easeOut(duration: 0.2)) { squash = 1; headDip = 1.4 }
+                for _ in 0..<2 {
+                    withAnimation(.easeInOut(duration: 0.55)) { glance = 1.6 }
+                    guard await pause(0.55) else { return }
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) { glance = -1.6; headDip = 2 }
+                    guard await pause(0.2) else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { headDip = 1.4 }
+                }
+                home()
+                guard await pause(0.3) else { return }
+            }
+            round += 1
         }
     }
 

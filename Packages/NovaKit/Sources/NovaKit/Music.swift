@@ -104,7 +104,13 @@ public enum Music {
     /// "play blinding lights" → a song; "play my workout playlist" → a playlist;
     /// "late-night debugging ke liye kuch chala do" or "play something" → a vibe.
     public static func request(_ text: String) -> Request {
-        let t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        var t = text.lowercased().replacingOccurrences(of: #"[,.!?;:"“”]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        // Speech repeats the ask ("play, naksha, play naksha"): the last "play …" is the request.
+        if let last = t.range(of: "play ", options: .backwards), last.lowerBound != t.startIndex,
+           t[t.startIndex..<last.lowerBound].contains("play") {
+            t = String(t[last.lowerBound...])
+        }
         let filler = #"^(?:(?:please|nova|play|my|the|meri|mera)\s+)+|\s+(?:playlist|chala do|chalao|lagao|laga do|bajao|on apple music|in music|on music|song|gaana)$"#
         func strip(_ s: String) -> String {
             var s = s, last = ""
@@ -120,6 +126,38 @@ public enum Music {
         }
         if t.hasPrefix("play "), !vibey.contains(where: t.contains) { return .song(strip(t)) }
         return .vibe(text)
+    }
+
+    /// "hola amigo by krishna" → ("hola amigo", "krishna").
+    public static func titleAndArtist(_ name: String) -> (title: String, artist: String)? {
+        guard let by = name.range(of: " by ", options: .backwards) else { return nil }
+        let title = name[..<by.lowerBound].trimmingCharacters(in: .whitespaces)
+        let artist = name[by.upperBound...].trimmingCharacters(in: .whitespaces)
+        return title.isEmpty || artist.isEmpty ? nil : (title, artist)
+    }
+
+    /// Artists whose names have symbols, as speech writes them ("Krishna" is KR$NA).
+    static let spoken: [String: String] = [
+        "krishna": "kr$na", "krsna": "kr$na", "kr sna": "kr$na", "karan krishna": "kr$na",
+        "asap rocky": "a$ap rocky", "a sap rocky": "a$ap rocky", "asap ferg": "a$ap ferg",
+        "kesha": "ke$ha", "ty dollar sign": "ty dolla $ign", "suicide boys": "$uicideboy$",
+    ]
+
+    public static func catalogName(_ said: String) -> String {
+        spoken[Fuzzy.words(said).joined(separator: " ")] ?? said
+    }
+
+    /// "Hola Amigo by KR$NA": that artist's song, even when Apple's plain search ranks another
+    /// artist's "Holá Amigö" first. Searches title + artist, then the artist's whole catalog.
+    public static func song(_ title: String, by said: String) async -> Song? {
+        let by = catalogName(said)
+        func theirs(_ song: Song) -> Bool {
+            song.artist.split(separator: #/, | & /#).contains { startsName(by, of: String($0)) }
+        }
+        let found = ((try? await find("\(title) \(by)")) ?? []).filter(theirs)
+        if let hit = Fuzzy.best(title, found, name: \.title) { return hit }
+        guard let artist = await artist(named: by, loose: true) else { return nil }
+        return Fuzzy.best(title, await topSongs(of: artist.id, limit: 200), name: \.title)
     }
 
     static var store: String { Locale.current.region?.identifier.lowercased() ?? "us" }
@@ -165,9 +203,9 @@ public enum Music {
     }
 
     /// An artist's most popular songs, most popular first.
-    public static func topSongs(of artistID: Int) async -> [Song] {
+    public static func topSongs(of artistID: Int, limit: Int = 40) async -> [Song] {
         var url = URLComponents(string: "https://itunes.apple.com/lookup")!
-        url.queryItems = [.init(name: "id", value: "\(artistID)"), .init(name: "entity", value: "song"), .init(name: "limit", value: "40"), .init(name: "country", value: store)]
+        url.queryItems = [.init(name: "id", value: "\(artistID)"), .init(name: "entity", value: "song"), .init(name: "limit", value: "\(limit)"), .init(name: "country", value: store)]
         guard let (data, _) = try? await URLSession.shared.data(from: url.url!) else { return [] }
         var seen = Set<String>() // the same song on an album and a single
         return parse(data).filter { seen.insert(Fuzzy.words($0.title).joined()).inserted }

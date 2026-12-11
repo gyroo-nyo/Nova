@@ -35,8 +35,14 @@ private struct SettingsView: View {
                     }
                 }
 
+                Group_("Claude Code") {
+                    Item("Watch Claude Code", "Says when Claude is done or needs you. Adds hooks to ~/.claude/settings.json (backup kept next to it). Restart running sessions to pick it up.") {
+                        ClaudeToggle()
+                    }
+                }
+
                 Group_("Watching") {
-                    Item("Movie site", site.map { "Titles open on \(Watch.host(of: $0)) when Stremio isn't installed." } ?? "Used when Stremio isn't installed.") {
+                    Item("Movie site", site.map { "Titles open on \(Watch.host(of: $0)). Say \"…on Stremio\" for Stremio." } ?? "Set one to watch there instead of Stremio.") {
                         Button("Change…") { WatchSitePrompt.change(); site = Watch.site }
                     }
                 }
@@ -113,6 +119,21 @@ private struct Item<Control: View>: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ClaudeToggle: View {
+    @State private var isOn = ClaudeWatcher.isOn
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .trailing) {
+            Toggle("Watch Claude Code", isOn: Binding(get: { isOn }, set: { want in
+                do { try ClaudeWatcher.set(want); error = nil } catch { self.error = "Couldn't read ~/.claude/settings.json" }
+                isOn = ClaudeWatcher.isOn
+            }))
+            if let error { Text(error).textStyle(.dataSm).foregroundStyle(Theme.error) }
+        }
     }
 }
 

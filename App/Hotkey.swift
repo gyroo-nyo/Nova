@@ -24,7 +24,9 @@ final class Hotkey {
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &pressed)
             // Every handler sees every hotkey; pass on the ones that aren't ours.
             guard pressed.id == hotkey.id else { return OSStatus(eventNotHandledErr) }
-            MainActor.assumeIsolated { hotkey.action() }
+            // Run it after this handler returns: Esc's action drops its own Hotkey, and freeing it mid-handler corrupted memory (crashes 2–3 Dec).
+            let action = hotkey.action
+            DispatchQueue.main.async { MainActor.assumeIsolated { action() } }
             return noErr
         }, 1, &spec, context, &handler)
         let id = EventHotKeyID(signature: OSType(0x4E4F5641), id: id) // "NOVA"

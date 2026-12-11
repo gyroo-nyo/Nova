@@ -25,6 +25,9 @@ struct RouterTests {
         ("can you fix these errors", .fix),
         ("isko fix kar do", .fix),
         ("tests chalao", .tests),
+        ("proofread this", .proofread),
+        ("fix my grammar", .proofread),
+        ("can you fix the spelling here", .proofread),
         ("commit kar do", .commit),
         ("search swift actors in Zen", .search("swift actors")),
         ("what's the gold rate", .gold),
@@ -55,6 +58,7 @@ struct ShellTests {
         #expect(!Shell.isAllowed("/bin/kill", ["0"]))
         #expect(!Shell.isAllowed("/usr/sbin/lsof", ["-nP", "-iTCP:3000;rm -rf ~", "-sTCP:LISTEN", "-Fpc"]))
         #expect(!Shell.isAllowed("/bin/rm", ["-rf", "/"]))
+        #expect(Shell.isAllowed("/opt/homebrew/bin/ollama", ["serve"]) && !Shell.isAllowed("/opt/homebrew/bin/ollama", ["rm", "qwen3:8b"]))
         #expect(Shell.isAllowed("/usr/bin/open", ["https://www.google.com/search?q=x"]))
         #expect(!Shell.isAllowed("/usr/bin/open", ["-a", "Terminal", "https://www.google.com/search?q=x"]))
         #expect(!Shell.isAllowed("/usr/bin/open", ["file:///etc/passwd"]))
@@ -190,16 +194,6 @@ struct BanterTests {
         #expect(!Banter.joke(for: "i am so tired", lastWasJoke: false, roll: 0))
         #expect(Banter.joke(for: "how are you", lastWasJoke: false, roll: 0.1))
         #expect(!Banter.joke(for: "how are you", lastWasJoke: false, roll: 0.9))
-    }
-}
-
-@Suite("Conversation")
-struct ConversationTests {
-    @Test("Saying bye ends the back-and-forth; ordinary chat keeps it going")
-    func ends() {
-        #expect(Router.endsChat("ok bye Nova"))
-        #expect(Router.endsChat("chalo baad mein baat karte"))
-        #expect(!Router.endsChat("i watched interstellar yesterday"))
     }
 }
 
@@ -407,6 +401,13 @@ struct Phase4Tests {
         #expect(Router.route(VocabularyFixer.fix("Playmore.")) == .musicControl("more"))
         #expect(AskAI.question(from: Router.fixAppNames("ask cloud what an array is")) == "what an array is")
         #expect(Music.request("late-night debugging ke liye kuch chala do") == .vibe("late-night debugging ke liye kuch chala do"))
+        // Seen on a MacBook Neo, 2026-11-20: commas and a repeated ask went to the vibe path.
+        #expect(Music.request(". play, Naksha, play Naksha.") == .song("naksha"))
+        #expect(Music.request("Play Sensitive.") == .song("sensitive"))
+        #expect(Music.request("play Oola Amigo by Krishna") == .song("oola amigo by krishna"))
+        #expect(Music.titleAndArtist("oola amigo by krishna")! == ("oola amigo", "krishna"))
+        #expect(Music.catalogName("Krishna") == "kr$na" && Music.catalogName("drake") == "drake")
+        #expect(Music.startsName("kr$na", of: "KR$NA"))
     }
 
     @Test("Store links open in Music.app on the song")
@@ -432,6 +433,12 @@ struct Phase4Tests {
         }
         #expect(Assistant.searchURL("swiftui list", site: .docs).hasPrefix("https://developer.apple.com"))
         #expect(!Shell.isAllowed("/usr/bin/open", ["https://evil.example/search?q=x"]))
+        // VS Code only diffs one of Nova's backups against a file
+        let kept = Shell.fixes + "2026-12-05T120000-cart.js"
+        #expect(Shell.isAllowed(Shell.vscode, ["--reuse-window", "--diff", kept, "/Users/me/cart.js"]))
+        #expect(!Shell.isAllowed(Shell.vscode, ["--reuse-window", "--diff", "/etc/passwd", "/Users/me/cart.js"]))
+        #expect(!Shell.isAllowed(Shell.vscode, ["--reuse-window", "--diff", Shell.fixes + "../../x", "/Users/me/cart.js"]))
+        #expect(!Shell.isAllowed(Shell.vscode, ["--install-extension", "evil"]))
     }
 
     @Test("A screenshot only leaves after you press ⏎")
@@ -441,8 +448,9 @@ struct Phase4Tests {
         _ = await no.handle("send this error to Claude")
         #expect(desk.pasted.isEmpty)
         let yes = Assistant(backend: Silent(), confirm: { _ in true }, copy: { _ in }, desk: desk)
-        let (state, _) = await yes.handle("send this error to Claude")
-        #expect(state == .success)
+        let (state, hud) = await yes.handle("send this error to Claude")
+        #expect(state == .speaking)   // waited for the answer: its first line is in the notch
+        #expect(hud.reply == "int main() {" && hud.meta == "Claude · full answer copied")
         #expect(desk.pasted.first?.0 == "com.anthropic.claudefordesktop" && desk.pasted.first?.1 == true)
         #expect(desk.pasted.first?.2.contains("EADDRINUSE") == true)
     }
@@ -550,7 +558,11 @@ struct WatchTests {
     @Test("The title goes into the search link, or DuckDuckGo jumps to it on the site")
     func links() {
         #expect(Watch.url(for: "Jujutsu Kaisen", site: "https://www.justwatch.com/in/search?q={title}") == "https://www.justwatch.com/in/search?q=Jujutsu%20Kaisen")
-        #expect(Watch.url(for: "The Boys", site: "https://www.netflix.com") == "https://duckduckgo.com/?q=%5Csite%3Awww.netflix.com%20The%20Boys")
+        #expect(Watch.url(for: "The Boys", site: "https://www.mxplayer.in") == "https://duckduckgo.com/?q=%5Csite%3Awww.mxplayer.in%20The%20Boys")
+        // a streaming site's home page searches on the site itself
+        #expect(Watch.url(for: "Lanterns", site: "https://hotstar.com") == "https://www.hotstar.com/in/explore?search_query=Lanterns")
+        #expect(Watch.url(for: "The Boys", site: "https://www.netflix.com/browse") == "https://www.netflix.com/search?q=The%20Boys")
+        #expect(Watch.url(for: "Dark", site: "https://notnetflix.com") == "https://duckduckgo.com/?q=%5Csite%3Anotnetflix.com%20Dark")
         #expect(Watch.host(of: "https://www.netflix.com/browse") == "netflix.com")
         #expect(Watch.sameTitle("jujutsu kaisan", "Jujutsu Kaisen") && Watch.sameTitle("breking bad", "Breaking Bad"))
         #expect(!Watch.sameTitle("jujutsu kaisen", "Jujutsu Kaisen 0") && !Watch.sameTitle("the boys", "The Boys Presents: Diabolical"))
@@ -560,6 +572,9 @@ struct WatchTests {
     func allowlist() {
         let site = "https://www.netflix.com"
         #expect(Watch.allows(Watch.url(for: "Dark", site: site)!, site: site))
+        #expect(!Watch.allows("https://www.hotstar.com/in/explore?search_query=x", site: site))
+        let other = "https://www.mxplayer.in"
+        #expect(Watch.allows(Watch.url(for: "Dark", site: other)!, site: other))
         #expect(!Watch.allows("https://duckduckgo.com/?q=%5Csite%3Aevil.com%20x", site: site))
         #expect(!Watch.allows("https://evil.com", site: nil))
         let search = "https://www.justwatch.com/in/search?q={title}"
@@ -631,18 +646,11 @@ struct MidwayWakeTests {
     }
 }
 
-@Suite("Follow-ups without the wake word")
-struct FollowUpTests {
-    @Test("Noise the clip recognizer didn't hear ends the conversation")
-    func noise() {
-        #expect(!FollowUp.accepts(heard: nil, turn: 1))
-        #expect(!FollowUp.accepts(heard: " . ", turn: 1))
-        #expect(FollowUp.accepts(heard: "yes", turn: 1))
-    }
-
-    @Test("Only a few in a row")
-    func limit() {
-        #expect(FollowUp.accepts(heard: "tell me more", turn: FollowUp.maxInARow))
-        #expect(!FollowUp.accepts(heard: "tell me more", turn: FollowUp.maxInARow + 1))
+@Suite struct CleanWrittenTests {
+    @Test func stripsThinkingAndQuotes() {
+        #expect(Assistant.cleanWritten("<think>\nhmm\n</think>\n\n\"Haan, aa raha hu\"") == "Haan, aa raha hu")
+        #expect(Assistant.cleanWritten("  Nah, I'm busy ") == "Nah, I'm busy")
+        #expect(Assistant.cleanWritten("Reply: haan bhej raha hu") == "haan bhej raha hu")
+        #expect(Assistant.cleanWritten("\"") == "\"")
     }
 }

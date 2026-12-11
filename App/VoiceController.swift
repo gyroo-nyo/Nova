@@ -10,6 +10,8 @@ import Observation
 /// words; the mic level decides when you've finished; then Apple is told to finalize at once
 /// and its final text is the command.
 ///
+/// Push-to-talk (right ⌘, ⌥Space) in either mode: Whisper transcribes the exact clip.
+///
 /// Hinglish mode (`NOVA_HINGLISH=1`, parked for now): a Hindi recognizer runs too, and
 /// Whisper transcribes the whole clip for the final text.
 ///
@@ -21,6 +23,8 @@ final class VoiceController {
     private(set) var lastError: String?
     /// The latest thing either recognizer heard, wake word or not. Shown in the menu for debugging.
     private(set) var lastHeard: String?
+    /// The menu re-renders on every change, so live words update it at most once a second.
+    @ObservationIgnored private var lastHeardAt = -Double.infinity
     /// Shown in the menu: whether Whisper is loading, ready or off.
     private(set) var whisperStatus = "not loaded"
 
@@ -41,6 +45,12 @@ final class VoiceController {
     private var ticker: Task<Void, Never>?
     private var resetTask: Task<Void, Never>?
     private let whisper = WhisperTranscriber()
+    /// Whisper (~600 MB) loads on first push-to-talk and leaves memory after 10 minutes unused.
+    private var whisperUnload: Task<Void, Never>?
+    /// The screen is locked or the display asleep: the mic and recognizer are stopped until you're back.
+    @ObservationIgnored private var screenAway = false
+    /// Turning on and off, and pausing for the screen, run one after another, never overlapping.
+    private var engineWork: Task<Void, Never>?
     /// Bumped on every wake and command; a transcription for an older one is dropped.
     private var generation = 0
     /// Where the previous command's audio ended, so a clip never re-reads it.
@@ -75,10 +85,6 @@ final class VoiceController {
     }
     private var early: Early?
 
-    /// When he asked you something, his question stays on screen while he listens for your answer.
-    private var followUp: String?
-    /// Follow-ups in a row (0 = this capture started with the wake word or ⌥Space).
-    private var followUpTurn = 0
 
     /// When you stopped talking (uptime), for the request's "hearing" time in History.
     private var speechEndedAt: Double?
@@ -88,6 +94,22 @@ final class VoiceController {
 
     /// Starts listening for the wake word. With `replaying`, a file stands in for the mic.
     func turnOn(replaying file: URL? = nil) async {
+        await enqueue { await self.start(replaying: file) }.value
+    }
+
+    func turnOff() async {
+        await enqueue { await self.stop() }.value
+    }
+
+    @discardableResult
+    private func enqueue(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = engineWork
+        let task = Task { await previous?.value; await work() }
+        engineWork = task
+        return task
+    }
+
+    private func start(replaying file: URL?) async {
         do {
             model.show(.thinking, HUDContent(reply: "Getting my ears ready…", meta: "first run downloads speech models"))
             try await engine.start(replaying: file)
@@ -95,9 +117,8 @@ final class VoiceController {
             isWakeWordOn = true
             lastError = nil
             model.show(.idle)
-            startTicker()
-            if Self.hinglish, file == nil { Task { await loadWhisper() } }
-            if !Self.hinglish { whisperStatus = "off (English mode)" }
+            // Hinglish mode needs Whisper for every command; English mode loads it on the first push-to-talk.
+            if file == nil, Self.hinglish { prepareWhisper() }
         } catch {
             isWakeWordOn = false
             lastError = error.localizedDescription
@@ -105,7 +126,7 @@ final class VoiceController {
         }
     }
 
-    func turnOff() async {
+    private func stop() async {
         ticker?.cancel()
         listener.cancel()
         await engine.stop()
@@ -116,20 +137,92 @@ final class VoiceController {
 
     /// ⌥Space: listen now, no wake word needed.
     func listenNow() {
+        guard !screenAway else { return }
         guard isWakeWordOn else {
             Task { await turnOn(); if isWakeWordOn { listenNow() } }
             return
         }
-        followUpTurn = 0
+        prepareWhisper()
         apply(listener.startManually(now: now))
+    }
+
+    /// Right ⌘ held: listen until it's let go. Pauses don't end it.
+    func holdToTalk() {
+        guard isWakeWordOn, !screenAway else { return }
+        prepareWhisper()
+        apply(listener.startHeld(now: now))
+    }
+
+    func letGo() {
+        if let output = listener.release(now: now) { apply(output) }
+    }
+
+    /// Right ⌘ turned out to be a shortcut (⌘C, ⌘Tab…): drop the capture.
+    func cancelHold() {
+        guard listener.held else { return }
+        listener.cancel()
+        apply(.cancelled)
     }
 
     /// Loads Whisper in the background (downloads ~600 MB on first run). Until it's ready,
     /// commands use Apple's text.
     func loadWhisper() async {
-        whisperStatus = "loading…"
+        if await whisper.status != .ready { whisperStatus = "loading…" }
         await whisper.load()
         whisperStatus = await whisper.status.label
+        whisperUsed()
+    }
+
+    /// Starts loading Whisper if it isn't in memory; this command uses Apple's text if it isn't ready in time.
+    private func prepareWhisper() {
+        Task { await loadWhisper() }
+    }
+
+    /// Restarts the 10-minute countdown to unloading Whisper.
+    /// The sleep counts time the Mac is asleep too, so it unloads on waking after a long nap.
+    private func whisperUsed() {
+        whisperUnload?.cancel()
+        whisperUnload = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Power.whisperUnloadAfter))
+            guard !Task.isCancelled, let self else { return }
+            await whisper.unload()
+            whisperStatus = await whisper.status.label
+        }
+    }
+
+    /// Screen locked or display asleep (`away`): stop the mic, audio engine and recognizer; start
+    /// them again when you're back. Changes run one after another, so a quick lock and unlock
+    /// can't leave Nova deaf; each checks the latest wish. Turning listening off still wins.
+    func setScreenAway(_ away: Bool) {
+        guard away != screenAway else { return }
+        screenAway = away
+        enqueue { await self.followScreen() }
+    }
+
+    private func followScreen() async {
+        if screenAway, engine.isRunning {
+            if listener.isCapturing {
+                listener.cancel()
+                apply(.cancelled)
+            }
+            model.micLevel = nil
+            await engine.stop()
+            novaLog.info("screen away: listening paused")
+        } else if !screenAway, !engine.isRunning, isWakeWordOn {
+            do {
+                try await engine.start()
+                // A capture can't survive the restart (its clock resets): end it, or he stays amber.
+                if listener.isCapturing {
+                    listener.cancel()
+                    apply(.cancelled)
+                }
+                listener.audioClockRestarted()
+                novaLog.info("screen back: listening again")
+            } catch {
+                lastError = error.localizedDescription
+                novaLog.error("listening didn't restart: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     // MARK: - Private
@@ -143,26 +236,29 @@ final class VoiceController {
         if Self.trace {
             novaLog.info("trace [\(event.source, privacy: .public)] \(event.isFinal ? "final" : "live", privacy: .public) lag \(event.lag ?? -1, format: .fixed(precision: 1), privacy: .public)s: \(String(event.text.suffix(60)), privacy: .public)")
         }
-        if !event.text.isEmpty { lastHeard = "\(event.source): \(event.text)" }
+        if !event.text.isEmpty, event.isFinal || event.time - lastHeardAt >= 1 {
+            lastHeard = "\(event.source): \(event.text)"
+            lastHeardAt = event.time
+        }
         if event.isFinal, !event.text.isEmpty {
             recentFinals.append(RecognizedFinal(event.text, audioEnd: event.time - (event.lag ?? 0)))
             recentFinals.removeAll { $0.audioEnd < event.time - 30 }
         }
         let wasCapturing = listener.isCapturing
         let output = listener.handle(event)
-        if !wasCapturing, output != nil { followUpTurn = 0 } // "hey Nova" starts fresh
         if !wasCapturing, output == nil, WakeWordMatcher().match(event.text) != nil {
             novaLog.info("wake word ignored (\(event.isFinal ? "final" : "live", privacy: .public), lag \(event.lag ?? -1, format: .fixed(precision: 1), privacy: .public)s, \(self.listener.lastWakeRejection ?? "?", privacy: .public)): \(event.text, privacy: .public)")
         }
         if let output { apply(output) }
     }
 
+    /// Runs only while a command is being captured (wake to command or cancel).
     private func startTicker() {
         ticker?.cancel()
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                guard let self else { return }
+                guard let self, self.listener.isCapturing else { return }
                 if let output = self.listener.tick(now: self.now) { self.apply(output) }
                 if Self.hinglish { self.startEarlyTranscriptionIfPausing() }
             }
@@ -176,8 +272,9 @@ final class VoiceController {
         case .wake:
             generation += 1 // a newer request wins over one still being transcribed
             dropEarly()
-            model.show(.listening, followUp.map { HUDContent(reply: $0) } ?? .empty)
-            followUp = nil
+            if Self.hinglish { prepareWhisper() }
+            startTicker()
+            model.show(.listening, .empty)
         case let .partial(text):
             // Show the words live, so you can see what Nova is hearing as you talk.
             model.show(.listening, HUDContent(transcript: text))
@@ -203,9 +300,11 @@ final class VoiceController {
 
     private func transcribe(_ samples: [Float]) -> Task<String?, Never> {
         Task { [whisper] in
+            guard await whisper.status == .ready else { return nil } // still loading (or unloaded): Apple's text is used
             let heard = await withDeadline(seconds: Self.whisperDeadline) {
                 try await whisper.transcribe(samples)
             } ?? nil
+            whisperUsed()
             if heard == nil { Self.saveForDebugging(samples) }
             return heard
         }
@@ -256,7 +355,8 @@ final class VoiceController {
         speechEndedAt = now
         model.show(.thinking, appleText.isEmpty ? .empty : HUDContent(transcript: appleText))
 
-        if !Self.hinglish {
+        // English mode: Apple's text for "hey Nova" (fast); Whisper for push-to-talk, where it hears far better.
+        if !Self.hinglish, !capture.manual {
             transcribing = true
             let finishedAt = now
             Task { [engine] in
@@ -304,13 +404,6 @@ final class VoiceController {
 
     /// Picks the command from the whole-utterance text (`heard`) and the live text, and acts.
     private func conclude(heard: String?, appleText: String, capture: CommandListener.Capture) {
-        if followUpTurn > 0, !FollowUp.accepts(heard: heard, turn: followUpTurn) {
-            novaLog.notice("follow-up ignored (turn \(self.followUpTurn, privacy: .public), clip heard: \(heard ?? "<none>", privacy: .public)): \(appleText, privacy: .public)")
-            followUpTurn = 0
-            model.show(isWakeWordOn ? .idle : .muted)
-            onOutcome?("")
-            return
-        }
         let command = VocabularyFixer.fix(FinalTranscript.choose(whisper: heard, apple: appleText, wakeTriggered: !capture.manual))
         lastHeard = "final: \(command)"
         novaLog.notice("final command: \(command, privacy: .public) (live: \(appleText, privacy: .public))")
@@ -350,23 +443,7 @@ final class VoiceController {
             let stay = Talk.holdTime(reply: content.reply ?? "", pillWidth: layout.width, shoulder: layout.shoulder)
             // A finished job (success) just needs the reply read; a spoken one waits for his whole stroll.
             let hold = state == .failure ? 10 : state == .success ? Talk.readingTime(of: content.reply ?? "") + 0.6 : stay + 0.4
-            var chatting = false
-            if case .chat = Router.route(command) { chatting = !Router.endsChat(command) }
-            if state == .speaking, let reply = content.reply, chatting || reply.hasSuffix("?") {
-                // A conversation: once you've had time to read his reply, he listens for yours, no
-                // wake word needed. It ends after 8s of silence or when you say bye.
-                let wait = stay + 0.4 // he is back on his seat by then
-                model.show(state, content)
-                resetTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(wait))
-                    guard !Task.isCancelled, let self, self.isWakeWordOn, !self.isBusy else { return }
-                    self.followUp = reply
-                    self.followUpTurn += 1
-                    self.apply(self.listener.startManually(now: self.now))
-                }
-            } else {
-                show(state, content, for: hold)
-            }
+            show(state, content, for: hold)
         }
     }
 

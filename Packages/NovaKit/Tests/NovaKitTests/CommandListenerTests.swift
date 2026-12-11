@@ -11,6 +11,18 @@ struct CommandListenerTests {
         TranscriptEvent(source: source, text: text, isFinal: final, confidence: conf, time: time)
     }
 
+    @Test("A held key keeps listening through pauses and ends when let go")
+    func heldKey() {
+        var l = listener()
+        #expect(l.startHeld(now: 0) == .wake)
+        _ = l.handle(event("en-IN", "reply to", final: true, conf: 0.9, at: 1))
+        _ = l.handle(event("hi-IN", "reply to", final: true, conf: 0.5, at: 1))
+        #expect(l.tick(now: 6) == nil) // long pause, key still down
+        #expect(l.isCapturing)
+        #expect(l.release(now: 6.5) == .command("reply to"))
+        #expect(!l.isCapturing && l.release(now: 7) == nil)
+    }
+
     @Test("Ignores speech without the wake word")
     func ignoresUnrelatedSpeech() {
         var l = listener()
