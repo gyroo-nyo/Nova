@@ -32,6 +32,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Nova
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true # menu-bar/notch app: no Dock icon
         NSMicrophoneUsageDescription: "Nova listens on this Mac for \"Hey Nova\" and for your command. Audio never leaves your device."
         NSSpeechRecognitionUsageDescription: "Nova turns your speech into text on this Mac. Audio never leaves your device."

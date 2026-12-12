@@ -50,7 +50,7 @@ flowchart LR
     Chat --> HUD
 ```
 
-- **`Packages/NovaKit`**: all logic (speech decisions, routing, tools, the robot's poses and walk), with **159 unit tests** in Swift Testing.
+- **`Packages/NovaKit`**: all logic (speech decisions, routing, tools, the robot's poses and walk), with **174 unit tests** in Swift Testing.
 - **`App/`**: a thin SwiftUI/AppKit layer: the click-through notch panel, the robot and the mic.
 - **Swift 6 strict concurrency** throughout, and CI builds and tests every push.
 
@@ -69,7 +69,11 @@ The visual system (tokens, the robot's anatomy and every motion rule) is written
 
 ## Install it on your Mac
 
-You need an **Apple Silicon Mac on macOS 26+** with **Apple Intelligence turned on** (System Settings → Apple Intelligence & Siri), and **Xcode 26+** from the App Store.
+You need an **Apple Silicon Mac on macOS 26+** with **Apple Intelligence turned on** (System Settings → Apple Intelligence & Siri).
+
+**Download:** get **[Nova-0.1.0.dmg](https://github.com/gyroo-nyo/nova/releases/latest/download/Nova-0.1.0.dmg)**, open it and drag Nova into Applications. Nova isn't notarized yet (that needs a paid Apple developer account), so the first launch is blocked: open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Nova, then allow the microphone and speech prompts. Code help also wants [Ollama](https://ollama.com) with `ollama pull qwen3:8b`; everything else works without it.
+
+**Or build it yourself** (needs **Xcode 26+**):
 
 ```sh
 git clone https://github.com/gyroo-nyo/nova.git nova && cd nova
